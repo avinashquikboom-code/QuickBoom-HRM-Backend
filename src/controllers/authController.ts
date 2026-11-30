@@ -143,11 +143,6 @@ export const login = async (req: Request, res: Response): Promise<void> => {
     }
 
     // 3. Generate JWT token (7 days expiration)
-    const token = signAccessToken({
-      id: user.id,
-      email: user.email,
-      role: user.role,
-    });
     const refreshToken = signRefreshToken({
       id: user.id,
       email: user.email,
@@ -156,7 +151,14 @@ export const login = async (req: Request, res: Response): Promise<void> => {
 
     const ipAddress = req.ip || req.socket.remoteAddress;
     const deviceInfo = req.headers['user-agent'] || 'Unknown Device';
-    await userSessionService.createSession(user.id, refreshToken, deviceInfo, ipAddress);
+    // Bind the access token to its session so signing out revokes it immediately.
+    const session = await userSessionService.createSession(user.id, refreshToken, deviceInfo, ipAddress);
+    const token = signAccessToken({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      sid: session.id,
+    });
 
     // Audit Log
     await auditLogService.log({
@@ -588,11 +590,6 @@ const authenticateRoleLogin = async (req: Request, res: Response, allowedRoles: 
     }
 
     // Generate JWT tokens
-    const token = signAccessToken({
-      id: user.id,
-      email: user.email,
-      role: user.role,
-    });
     const refreshToken = signRefreshToken({
       id: user.id,
       email: user.email,
@@ -601,7 +598,14 @@ const authenticateRoleLogin = async (req: Request, res: Response, allowedRoles: 
 
     const ipAddress = req.ip || req.socket.remoteAddress;
     const deviceInfo = req.headers['user-agent'] || 'Unknown Device';
-    await userSessionService.createSession(user.id, refreshToken, deviceInfo, ipAddress);
+    // Bind the access token to its session so signing out revokes it immediately.
+    const session = await userSessionService.createSession(user.id, refreshToken, deviceInfo, ipAddress);
+    const token = signAccessToken({
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      sid: session.id,
+    });
 
     // Audit Log
     await auditLogService.log({
@@ -776,6 +780,10 @@ export const refreshToken = async (req: AuthenticatedRequest, res: Response): Pr
       }
 
       if (legacyUser.role === "STORE_POS" || legacyUser.isPosStoreSession) throw new Error("POS sessions require store login");
+      if (legacyUser.sid !== undefined) {
+        const legacySession = await prisma.userSession.findUnique({ where: { id: legacyUser.sid }, select: { userId: true, expiresAt: true } });
+        if (!legacySession || legacySession.userId !== legacyUser.id || legacySession.expiresAt <= new Date()) throw new Error('Session has been signed out');
+      }
       const userObj = await prisma.user.findUnique({
         where: { id: legacyUser.id },
         include: { employee: { select: { id: true, status: true } } }
@@ -803,15 +811,17 @@ export const refreshToken = async (req: AuthenticatedRequest, res: Response): Pr
       return;
     }
 
-    const newToken = signAccessToken({
-      id: legacyUser.id,
-      email: legacyUser.email,
-      role: legacyUser.role,
-    });
     const newRefreshToken = signRefreshToken({
       id: legacyUser.id,
       email: legacyUser.email,
       role: legacyUser.role,
+    });
+    const legacyRefreshSession = await userSessionService.createSession(legacyUser.id, newRefreshToken, deviceInfo, ipAddress);
+    const newToken = signAccessToken({
+      id: legacyUser.id,
+      email: legacyUser.email,
+      role: legacyUser.role,
+      sid: legacyRefreshSession.id,
     });
 
     res.json({
@@ -835,9 +845,12 @@ export const refreshToken = async (req: AuthenticatedRequest, res: Response): Pr
 
 export const logout = async (req: AuthenticatedRequest, res: Response): Promise<void> => {
   try {
-    const token = req.body.refreshToken || (req.headers.authorization && req.headers.authorization.split(' ')[1]);
+    const token = req.body?.refreshToken || (req.headers.authorization && req.headers.authorization.split(' ')[1]);
     if (token) {
       await userSessionService.revokeSession(token);
+    }
+    if (req.user?.sid !== undefined) {
+      await userSessionService.revokeSessionById(req.user.sid, req.user.id);
     }
 
     if (req.user) {

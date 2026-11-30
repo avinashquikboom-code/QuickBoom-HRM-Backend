@@ -178,6 +178,24 @@ export const authMiddleware = async (
     }
     req.user = decoded;
 
+    // Tokens bound to a login session stop working as soon as that session is signed out.
+    if (decoded.sid !== undefined) {
+      const session = await prisma.userSession.findUnique({
+        where: { id: decoded.sid },
+        select: { userId: true, expiresAt: true },
+      });
+      // Sign-out sets expiresAt to now; a session closed only by token rotation keeps its
+      // future expiresAt, so the previous access token lives out its own short expiry.
+      if (!session || session.userId !== decoded.id || session.expiresAt <= new Date()) {
+        res.status(401).json({
+          success: false,
+          message: 'Your session has ended. Please sign in again.',
+          errorCode: 'SESSION_REVOKED',
+        });
+        return;
+      }
+    }
+
     // Validate that user and employee account are currently ACTIVE in the database
     const dbUser = await prisma.user.findUnique({
       where: { id: decoded.id },

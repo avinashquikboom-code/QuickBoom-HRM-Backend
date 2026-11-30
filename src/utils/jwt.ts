@@ -15,6 +15,8 @@ export interface UserJWTPayload {
   storeIsActive?: boolean;
   isPosStoreSession?: boolean;
   credentialVersion?: string;
+  /** UserSession.id backing this access token; revoked sessions reject the token. */
+  sid?: number;
 }
 
 // Access token - short-lived (1 hour)

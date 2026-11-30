@@ -43,11 +43,13 @@ class UserSessionService {
         where: { token: oldToken },
       });
 
-      if (!session || !session.isActive || session.expiresAt < new Date()) {
-        // Token reuse or expired session: revoke all sessions for security (GDPR/Compliance standard)
-        if (session) {
-          await this.revokeAllSessions(session.userId);
-        }
+      if (!session || session.expiresAt <= new Date()) {
+        // Signed out or naturally expired: refuse, but do not touch the user's other sessions.
+        return null;
+      }
+      if (!session.isActive) {
+        // An already-rotated refresh token was replayed: revoke all sessions for security.
+        await this.revokeAllSessions(session.userId);
         return null;
       }
 
@@ -83,11 +85,11 @@ class UserSessionService {
         email: payload.email,
         role: payload.role,
       };
-      const newAccessToken = signAccessToken(newPayload);
       const newRefreshToken = signRefreshToken(newPayload);
 
-      // 5. Create new session
-      await this.createSession(payload.id, newRefreshToken, deviceInfo || session.deviceInfo || undefined, ipAddress || session.ipAddress || undefined);
+      // 5. Create new session and bind the access token to it, so logout revokes both
+      const newSession = await this.createSession(payload.id, newRefreshToken, deviceInfo || session.deviceInfo || undefined, ipAddress || session.ipAddress || undefined);
+      const newAccessToken = signAccessToken({ ...newPayload, sid: newSession.id });
 
       return {
         accessToken: newAccessToken,
@@ -104,9 +106,20 @@ class UserSessionService {
    * Revoke a single session by token
    */
   async revokeSession(token: string) {
+    // expiresAt = now ends the session outright: access tokens bound to it stop working
+    // immediately. (Rotation only flips isActive, so in-flight requests on the previous
+    // access token keep working until that token's own 1h expiry.)
     return prisma.userSession.updateMany({
       where: { token },
-      data: { isActive: false },
+      data: { isActive: false, expiresAt: new Date() },
+    });
+  }
+
+  /** End the session an access token is bound to (its `sid`), scoped to that user. */
+  async revokeSessionById(sessionId: number, userId: number) {
+    return prisma.userSession.updateMany({
+      where: { id: sessionId, userId },
+      data: { isActive: false, expiresAt: new Date() },
     });
   }
 
@@ -115,8 +128,8 @@ class UserSessionService {
    */
   async revokeAllSessions(userId: number) {
     return prisma.userSession.updateMany({
-      where: { userId },
-      data: { isActive: false },
+      where: { userId, expiresAt: { gt: new Date() } },
+      data: { isActive: false, expiresAt: new Date() },
     });
   }
 

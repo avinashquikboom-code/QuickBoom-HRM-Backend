@@ -11,7 +11,8 @@ import {
   logout,
   logoutAll
 } from '../controllers/authController';
-import { authMiddleware } from '../middlewares/authMiddleware';
+import { authMiddleware, AuthenticatedRequest } from '../middlewares/authMiddleware';
+import { verifyTokenIgnoreExpiration } from '../utils/jwt';
 import { roleMiddleware } from '../middlewares/roleMiddleware';
 
 const router = Router();
@@ -273,7 +274,20 @@ router.delete('/fcm-token', authMiddleware, unregisterFcmToken);
  *         description: Server error
  */
 router.post('/refresh', refreshToken);
-router.post('/logout', authMiddleware, logout);
+// Sign-out must still revoke the session when the access token has already expired,
+// so accept any correctly signed token here (expiry ignored) instead of authMiddleware.
+const identifySigningOutUser = (req: AuthenticatedRequest, _res: unknown, next: () => void) => {
+  const header = req.headers.authorization;
+  if (header?.startsWith('Bearer ')) {
+    try {
+      req.user = verifyTokenIgnoreExpiration(header.slice(7));
+    } catch {
+      // Unsigned or malformed token: only a refreshToken in the body can revoke anything.
+    }
+  }
+  next();
+};
+router.post('/logout', identifySigningOutUser, logout);
 router.post('/logout-all', authMiddleware, logoutAll);
 
 export default router;
