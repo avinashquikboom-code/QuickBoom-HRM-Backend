@@ -5,6 +5,7 @@ import { CommissionService } from '../services/commissionService';
 import { createWebhookLog } from '../utils/commissionHelper';
 import { logActivity } from '../utils/activityLogger';
 import { checkWebhookIdempotency } from '../utils/webhookIdempotency';
+import userSessionService from '../services/userSessionService';
 
 const router = Router();
 
@@ -40,6 +41,24 @@ export function extractEmployeeIdentifier(payload: any): string | null {
     payload.id;
 
   return id ? String(id).trim() : null;
+}
+
+/**
+ * HopKid's stable employee GUID. Real v1 deliveries send `data.employee.employeeId`
+ * (lower-case d); older code only read `employeeID`/`id`, so the GUID was never stored.
+ */
+export function extractHopkidEmployeeGuid(employee: any): string | null {
+  const raw = employee?.employeeId ?? employee?.employeeID ?? employee?.EmployeeId ?? employee?.EmployeeID ?? employee?.id;
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim().toLowerCase();
+  return value || null;
+}
+
+/** HopKid sends "0" or blanks when no phone is on file; treat those as missing. */
+export function normalizeHopkidMobile(raw: unknown): string | null {
+  if (raw === undefined || raw === null) return null;
+  const value = String(raw).trim();
+  return /^\+?\d{7,15}$/.test(value.replace(/[\s-]/g, '')) ? value : null;
 }
 
 function webhookEmployeeRecord(payload: any): any {
@@ -79,6 +98,14 @@ function validateEmployeePayload(payload: any): { employee: any; identifier: str
   if (!identifier) throw new Error('Invalid employee webhook: missing external employee ID/code.');
   if (!name) throw new Error('Invalid employee webhook: missing employee name.');
   return { employee, identifier, name };
+}
+
+/** Keep the linked login account in step with HopKid employment status. */
+async function syncLinkedUserAccess(userId: number | null | undefined, status: string): Promise<void> {
+  if (!userId) return;
+  const isActive = status === 'active';
+  await prisma.user.update({ where: { id: userId }, data: { isActive } });
+  if (!isActive) await userSessionService.revokeAllSessions(userId);
 }
 
 /**
@@ -229,10 +256,9 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
     const { employee, identifier: empCode, name: rawName } = validateEmployeePayload(payload);
 
     const data = payload.data || payload;
-    const hopkidEmployeeId = employee.employeeID || employee.id ? String(employee.employeeID || employee.id).toLowerCase() : null;
+    const hopkidEmployeeId = extractHopkidEmployeeGuid(employee);
 
-    const rawMobile = employee.mobileNo || employee.mobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
-    const mobileNumber = rawMobile ? String(rawMobile).trim() : null;
+    const mobileNumber = normalizeHopkidMobile(employee.mobileNo ?? employee.mobileNumber ?? employee.phone ?? employee.phoneNumber ?? employee.contactNo);
 
     const rawComm = employee.commissionRate !== undefined ? employee.commissionRate :
                     (employee.commissionPercentage !== undefined ? employee.commissionPercentage :
@@ -256,8 +282,8 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
     const existing = await prisma.employee.findFirst({
       where: {
         OR: [
-          { employeeCode: { equals: empCode, mode: 'insensitive' as any } },
-          ...(hopkidEmployeeId ? [{ employeeID: { equals: hopkidEmployeeId, mode: 'insensitive' as any } }] : [])
+          ...(hopkidEmployeeId ? [{ employeeID: { equals: hopkidEmployeeId, mode: 'insensitive' as any } }] : []),
+          { employeeCode: { equals: empCode, mode: 'insensitive' as any } }
         ]
       }
     }).catch(() => null);
@@ -418,13 +444,13 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     const { employee, identifier: empCode, name } = validateEmployeePayload(payload);
 
     const data = payload.data || payload;
-    const hopkidEmployeeId = employee.employeeID || employee.id ? String(employee.employeeID || employee.id).toLowerCase() : null;
+    const hopkidEmployeeId = extractHopkidEmployeeGuid(employee);
 
     let existingEmployee = await prisma.employee.findFirst({
       where: {
         OR: [
-          { employeeCode: { equals: empCode, mode: 'insensitive' as any } },
-          ...(hopkidEmployeeId ? [{ employeeID: { equals: hopkidEmployeeId, mode: 'insensitive' as any } }] : [])
+          ...(hopkidEmployeeId ? [{ employeeID: { equals: hopkidEmployeeId, mode: 'insensitive' as any } }] : []),
+          { employeeCode: { equals: empCode, mode: 'insensitive' as any } }
         ]
       }
     });
@@ -453,9 +479,8 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
       }
     }
 
-    const rawMobile = employee.mobileNo || employee.mobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
-    if (rawMobile !== undefined && rawMobile !== null) {
-      const cleanMobile = String(rawMobile).trim();
+    const cleanMobile = normalizeHopkidMobile(employee.mobileNo ?? employee.mobileNumber ?? employee.phone ?? employee.phoneNumber ?? employee.contactNo);
+    if (cleanMobile) {
       if (cleanMobile !== existingEmployee.mobileNumber) {
         updateData.mobileNumber = cleanMobile;
         changes.push(`Phone: ${existingEmployee.mobileNumber || 'N/A'} → ${cleanMobile}`);
@@ -512,19 +537,14 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     }
 
     const rawSalary = employee.basicSalary || employee.salary || employee.basicPay || employee.grossSalary;
-    if (rawSalary !== undefined && rawSalary !== null) {
+    // Salary is HRM-managed once a structure exists; HopKid only seeds it.
+    const hasSalaryStructure = await prisma.salaryStructure.findUnique({ where: { employeeId: existingEmployee.id }, select: { id: true } });
+    if (rawSalary !== undefined && rawSalary !== null && !hasSalaryStructure && Number(rawSalary) > 0) {
       const newSalary = Number(rawSalary);
-      changes.push(`Salary: ₹${newSalary}`);
+      changes.push(`Salary seeded: ₹${newSalary}`);
 
-      await prisma.salaryStructure.upsert({
-        where: { employeeId: existingEmployee.id },
-        update: {
-          basicSalary: newSalary,
-          grossSalary: newSalary,
-          monthlySalary: newSalary,
-          updatedAt: new Date()
-        },
-        create: {
+      await prisma.salaryStructure.create({
+        data: {
           employeeId: existingEmployee.id,
           basicSalary: newSalary,
           grossSalary: newSalary,
@@ -542,6 +562,8 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
         data: updateData
       });
     }
+
+    if (updateData.status) await syncLinkedUserAccess(existingEmployee.userId, updateData.status);
 
     if (updateData.commissionPercentage !== undefined) {
       const month = `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`;
@@ -627,6 +649,7 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
 
     const identifier = extractEmployeeIdentifier(payload);
     if (!identifier) throw new Error('Invalid employee deleted webhook: missing external employee ID/code.');
+    const deletedGuid = extractHopkidEmployeeGuid(webhookEmployeeRecord(payload));
 
     console.log('[Delete] Target employee identifier:', identifier);
 
@@ -637,6 +660,7 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
     const existingEmployee = await prisma.employee.findFirst({
       where: {
         OR: [
+          ...(deletedGuid ? [{ employeeID: { equals: deletedGuid, mode: 'insensitive' as any } }] : []),
           { employeeCode: { equals: identifier, mode: 'insensitive' as any } },
           { employeeID: { equals: identifier, mode: 'insensitive' as any } },
           ...(identifier.length >= 7 ? [{ mobileNumber: { contains: identifier.slice(-10) } }] : [])
@@ -686,6 +710,7 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
         updatedAt: new Date()
       }
     });
+    await syncLinkedUserAccess(existingEmployee.userId, 'inactive');
 
     console.log('\n╔════════════════════════════════════════════════════════════╗');
     console.log('║ [EMPLOYEE DELETED] ✅ COMPLETE                             ║');

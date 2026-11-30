@@ -2,6 +2,7 @@ import { defaultPOSCredential } from '../pos/storeCredentials';
 import { prisma } from './db';
 import { getIntegrationSettings } from './configService';
 import userSessionService from '../services/userSessionService';
+import { extractHopkidEmployeeGuid, normalizeHopkidMobile } from '../controllers/employeeWebhookController';
 
 let lastSyncTime = 0;
 const SYNC_COOLDOWN = 10 * 1000; // 10 seconds cooldown to prevent spamming the external API
@@ -184,7 +185,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
 
       const firstName = emp.employeeName ? emp.employeeName.split(' ')[0] : 'Employee';
       const lastName = emp.employeeName ? emp.employeeName.split(' ').slice(1).join(' ') : '';
-      const mobileNumber = emp.mobileNo || '';
+      const mobileNumber = normalizeHopkidMobile(emp.mobileNo) || '';
       const joiningDate = emp.dateofJoining ? new Date(emp.dateofJoining) : null;
       if (joiningDate && isNaN(joiningDate.getTime())) {
         invalidCount++;
@@ -195,7 +196,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
       const commissionPercentage = (emp.commissionPercentage !== undefined && emp.commissionPercentage !== null && !isNaN(Number(emp.commissionPercentage)))
         ? Number(emp.commissionPercentage)
         : null;
-      const employeeID = emp.employeeID ? String(emp.employeeID).toLowerCase() : null;
+      const employeeID = extractHopkidEmployeeGuid(emp);
 
       // Upsert the Employee by employeeCode
       // Check if employee already exists locally
