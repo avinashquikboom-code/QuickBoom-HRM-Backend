@@ -111,18 +111,45 @@ export async function ensureSuperAdminEmployee(): Promise<void> {
       const lastName = nameParts.slice(1).join(' ') || '';
 
       if (!user.employee) {
-        await prisma.employee.create({
-          data: {
-            userId: user.id,
-            employeeCode: 'ADMIN001',
-            firstName: firstName,
-            lastName: lastName,
-            designation: 'Super Admin',
-            status: 'active',
-            source: 'MANUAL',
+        // ADMIN001 may already belong to a regular employee in an imported database.
+        // Keep that record intact and choose a deterministic system code on collision.
+        const baseCode = `SUPERADMIN-${user.id}`;
+        const candidates = ['ADMIN001', baseCode, ...Array.from({ length: 5 }, (_, index) => `${baseCode}-${index + 2}`)];
+        let linked = false;
+
+        for (const employeeCode of candidates) {
+          try {
+            await prisma.employee.create({
+              data: {
+                userId: user.id,
+                employeeCode,
+                firstName,
+                lastName,
+                designation: 'Super Admin',
+                status: 'active',
+                source: 'MANUAL',
+              }
+            });
+            linked = true;
+            break;
+          } catch (error) {
+            if ((error as any)?.code !== 'P2002') throw error;
+
+            // Concurrent directory requests may have linked the account already.
+            if (await prisma.employee.findUnique({ where: { userId: user.id }, select: { id: true } })) {
+              linked = true;
+              break;
+            }
+
+            // Retry only when this code is the conflicting unique field. Do not
+            // attach the admin to somebody else's existing Employee row.
+            if (await prisma.employee.findUnique({ where: { employeeCode }, select: { id: true } })) continue;
+            throw error;
           }
-        });
-        console.log(`[AccountProtection] ✅ Created linked Employee record for Super Admin user ${user.email}`);
+        }
+
+        if (!linked) throw new Error('Could not allocate a unique employee code for a protected Super Admin account.');
+        console.log(`[AccountProtection] ✅ Ensured linked Employee record for Super Admin user ${user.email}`);
       } else {
         const needsNameUpdate = !user.employee.firstName || user.employee.firstName === 'Admin';
         const needsDesignationUpdate = !user.employee.designation || user.employee.designation === 'HR Administrator';
