@@ -1732,7 +1732,7 @@ async function executeWebhookPipeline(
             status: 'PROCESSING',
             processedAt: new Date(),
             errorMessage: null,
-            payload: typeof payload === 'string' ? payload : JSON.stringify(payload),
+            payload: normalizedType.startsWith('EMPLOYEE_') ? JSON.stringify({ redacted: true, eventType: normalizedType }) : (typeof payload === 'string' ? payload : JSON.stringify(payload)),
             eventType: normalizedType,
             billId: billId ? String(billId) : null,
             amount: amount !== null ? Number(amount) : null,
@@ -1750,7 +1750,7 @@ async function executeWebhookPipeline(
             eventId: resolvedEventId,
             eventType: normalizedType,
             status: 'PROCESSING',
-            payload: typeof payload === 'string' ? payload : JSON.stringify(payload),
+            payload: normalizedType.startsWith('EMPLOYEE_') ? JSON.stringify({ redacted: true, eventType: normalizedType }) : (typeof payload === 'string' ? payload : JSON.stringify(payload)),
             billId: billId ? String(billId) : null,
             amount: amount !== null ? Number(amount) : null,
             employeeId: resolvedLogEmpId,
@@ -1831,7 +1831,11 @@ async function executeWebhookPipeline(
       });
     }
   } catch (err: any) {
-    const errorDetails = `[${err.name || 'Error'}] ${err.message}${err.code ? ` (Code: ${err.code})` : ''}${err.stack ? `\nStack:\n${err.stack}` : ''}`;
+    const employeeEvent = normalizedType.startsWith('EMPLOYEE_');
+    const safeErrorCode = typeof err.code === 'string' ? err.code.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40) : undefined;
+    const errorDetails = employeeEvent
+      ? `${typeof err.name === 'string' ? err.name.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40) : 'Error'}${safeErrorCode ? `:${safeErrorCode}` : ''}`
+      : `[${err.name || 'Error'}] ${err.message}${err.code ? ` (Code: ${err.code})` : ''}${err.stack ? `\nStack:\n${err.stack}` : ''}`;
     console.error(`[Webhook Handler] ❌ Error processing ${normalizedType}:\n${errorDetails}`);
     if (normalizedType.startsWith('EMPLOYEE_')) {
       console.error('[Employee Webhook Diagnostic] Failed', {
@@ -1839,9 +1843,9 @@ async function executeWebhookPipeline(
         eventType: normalizedType,
         result: 'FAILED',
         statusCode: 500,
-        errorName: err.name || 'Error',
-        errorCode: err.code || null,
-        errorMessage: err.message || 'Unknown webhook processing error',
+          errorName: typeof err.name === 'string' ? err.name.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40) : 'Error',
+          errorCode: safeErrorCode || null,
+        errorMessage: employeeEvent ? errorDetails : (err.message || 'Unknown webhook processing error'),
       });
     }
 
@@ -1853,6 +1857,7 @@ async function executeWebhookPipeline(
           status: 'FAILED',
           errorMessage: errorDetails,
           processedAt: new Date(),
+          ...(employeeEvent ? { payload: JSON.stringify({ redacted: true, eventType: normalizedType }) } : {}),
         },
       }).catch(() => {});
     } else if (resolvedEventId) {
@@ -1862,6 +1867,7 @@ async function executeWebhookPipeline(
           status: 'FAILED',
           errorMessage: errorDetails,
           processedAt: new Date(),
+          ...(employeeEvent ? { payload: JSON.stringify({ redacted: true, eventType: normalizedType }) } : {}),
         }
       }).catch(() => {});
     }
@@ -1869,8 +1875,8 @@ async function executeWebhookPipeline(
     res.status(500).json({
       success: false,
       message: 'Failed to process webhook.',
-      error: err.message,
-      code: err.code || undefined,
+      error: employeeEvent ? 'PROCESSING_FAILED' : err.message,
+      code: employeeEvent ? safeErrorCode : (err.code || undefined),
     });
   }
 }

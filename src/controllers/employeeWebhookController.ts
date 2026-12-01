@@ -1,4 +1,3 @@
-import { defaultPOSCredential } from '../pos/storeCredentials';
 import { Router, Request, Response } from 'express';
 import { prisma } from '../utils/db';
 import { CommissionService } from '../services/commissionService';
@@ -20,33 +19,33 @@ export function extractEmployeeIdentifier(payload: any): string | null {
   const employee = data.employee || payload.employee || data;
 
   const id =
-    employee.employeeCode ||
+    employee.employeeCode || employee.EmployeeCode ||
     employee.code ||
     employee.empCode ||
-    employee.employeeID ||
-    employee.employeeId ||
+    employee.employeeID || employee.EmployeeID ||
+    employee.employeeId || employee.EmployeeId ||
     employee.id ||
-    data.employeeCode ||
+    data.employeeCode || data.EmployeeCode ||
     data.code ||
     data.empCode ||
-    data.employeeID ||
-    data.employeeId ||
+    data.employeeID || data.EmployeeID ||
+    data.employeeId || data.EmployeeId ||
     data.id ||
     payload.employeeCode ||
     payload.code ||
     payload.empCode ||
-    payload.employeeID ||
-    payload.employeeId ||
+    payload.employeeID || payload.EmployeeID ||
+    payload.employeeId || payload.EmployeeId ||
     payload.id;
 
   return id ? String(id).trim() : null;
 }
 
 function webhookEmployeeRecord(payload: any): any {
-  let data = payload?.data ?? payload;
+  let data = payload?.data ?? payload?.Data ?? payload;
   // Some HopKid deliveries wrap the record in a one-element array.
   if (Array.isArray(data)) data = data[0] ?? {};
-  return data?.employee ?? payload?.employee ?? data;
+  return data?.employee ?? data?.Employee ?? payload?.employee ?? payload?.Employee ?? data;
 }
 
 /**
@@ -56,8 +55,7 @@ function webhookEmployeeRecord(payload: any): any {
 export function extractEmployeeName(employee: any): string {
   if (!employee || typeof employee !== 'object') return '';
   const full =
-    employee.employeeName ||
-    employee.EmployeeName ||
+    employee.employeeName || employee.EmployeeName ||
     employee.fullName ||
     employee.name ||
     `${employee.firstName || ''} ${employee.lastName || ''}`;
@@ -66,10 +64,17 @@ export function extractEmployeeName(employee: any): string {
 
 /** HopKid `isActive` flag → local status, or null when the payload doesn't say. */
 function extractEmployeeStatus(employee: any): 'active' | 'inactive' | null {
-  const raw = employee?.isActive ?? employee?.IsActive ?? employee?.active;
+  const raw = employee?.isActive ?? employee?.IsActive ?? employee?.active ?? employee?.Active;
   if (raw === undefined || raw === null) return null;
   if (typeof raw === 'string') return ['false', '0', 'no', 'inactive'].includes(raw.trim().toLowerCase()) ? 'inactive' : 'active';
   return raw ? 'active' : 'inactive';
+}
+
+function safeWebhookError(error: unknown): string {
+  const err = error as { name?: unknown; code?: unknown } | null;
+  const name = typeof err?.name === 'string' ? err.name.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40) : 'Error';
+  const code = typeof err?.code === 'string' ? err.code.replace(/[^a-zA-Z0-9_]/g, '').slice(0, 40) : '';
+  return code ? `${name}:${code}` : name;
 }
 
 function validateEmployeePayload(payload: any): { employee: any; identifier: string; name: string } {
@@ -87,15 +92,17 @@ function validateEmployeePayload(payload: any): { employee: any; identifier: str
 export async function resolveStoreAndOffice(employeeData: any): Promise<{ storeId: number | null; officeId: number | null }> {
   if (!employeeData) return { storeId: null, officeId: null };
 
-  const storeObj = employeeData.assignedStore || employeeData.store || employeeData.branch || employeeData.outlet;
+  const storeObj = employeeData.assignedStore || employeeData.AssignedStore || employeeData.store || employeeData.Store || employeeData.branch || employeeData.Branch || employeeData.outlet || employeeData.Outlet;
 
   let rawStoreId: any = employeeData.assignedStoreId || employeeData.assigned_store_id || 
                         employeeData.storeId || employeeData.storeID || employeeData.store_id || 
                         employeeData.branchId || employeeData.branch_id || employeeData.outletId ||
-                        (typeof storeObj === 'object' && storeObj !== null ? (storeObj.id || storeObj.storeId || storeObj.code) : null);
+                        employeeData.BranchId || employeeData.CompanyBranchId || employeeData.branchID || employeeData.BranchID ||
+                        (typeof storeObj === 'object' && storeObj !== null ? (storeObj.id || storeObj.storeId || storeObj.StoreId || storeObj.code) : null);
 
   let rawStoreName: any = employeeData.branchName || employeeData.storeName || employeeData.assignedStoreName ||
-                          (typeof storeObj === 'string' ? storeObj : (typeof storeObj === 'object' && storeObj !== null ? storeObj.name : null)) ||
+                          employeeData.BranchName || employeeData.CompanyName || employeeData.branch_name ||
+                          (typeof storeObj === 'string' ? storeObj : (typeof storeObj === 'object' && storeObj !== null ? (storeObj.name || storeObj.Name) : null)) ||
                           employeeData.branch || employeeData.store || employeeData.outlet || employeeData.location;
 
   if (!rawStoreId && !rawStoreName && typeof employeeData === 'string') {
@@ -135,19 +142,8 @@ export async function resolveStoreAndOffice(employeeData: any): Promise<{ storeI
       }
     }
 
-    const displayName = rawStoreName ? String(rawStoreName).trim() : (rawStoreId ? `Store ${rawStoreId}` : 'Main Store');
-    if (!store && displayName) {
-      const baseCode = displayName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 10).toUpperCase() || 'STORE';
-      const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
-      store = await prisma.store.create({
-        data: {
-          name: displayName,
-          code: `${baseCode}_${randomSuffix}`,
-          posCredential: { create: await defaultPOSCredential() },
-        }
-      });
-      console.log(`[Store Resolve] ✅ Auto-created missing Store "${displayName}" (ID: ${store.id})`);
-    }
+    // Do not create tenant/store records from unverified webhook labels. An
+    // unmatched tenant stays unassigned and is reported through safe logs.
 
     if (!store) return { storeId: null, officeId: null };
 
@@ -188,9 +184,7 @@ export async function resolveStoreAndOffice(employeeData: any): Promise<{ storeI
 router.post('/created', async (req: Request, res: Response) => {
   const rawPayload = req.body;
 
-  console.log('\n╔════════════════════════════════════════════════════════════╗');
-  console.log('║ [EMPLOYEE CREATED] Webhook received                        ║');
-  console.log('╚════════════════════════════════════════════════════════════╝');
+  console.info('[Employee Webhook] Received', { eventType: 'EMPLOYEE_CREATED' });
 
   try {
     const idempotency = await checkWebhookIdempotency(rawPayload, 'EMPLOYEE_CREATED');
@@ -213,11 +207,11 @@ router.post('/created', async (req: Request, res: Response) => {
       duplicate: false,
     });
   } catch (err: any) {
-    console.error('[Employee Created] ❌ Error:', err.message);
+    console.error('[Employee Webhook] Failed', { eventType: 'EMPLOYEE_CREATED', error: safeWebhookError(err) });
     res.status(500).json({
       success: false,
       message: 'Failed to process webhook.',
-      error: err.message,
+      error: 'PROCESSING_FAILED',
     });
   }
 });
@@ -229,29 +223,23 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
     const { employee, identifier: empCode, name: rawName } = validateEmployeePayload(payload);
 
     const data = payload.data || payload;
-    const hopkidEmployeeId = employee.employeeID || employee.id ? String(employee.employeeID || employee.id).toLowerCase() : null;
+    const rawEmployeeId = employee.employeeID || employee.EmployeeID || employee.employeeId || employee.EmployeeId || employee.id;
+    const hopkidEmployeeId = rawEmployeeId ? String(rawEmployeeId).toLowerCase() : null;
 
-    const rawMobile = employee.mobileNo || employee.mobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
+    const rawMobile = employee.mobileNo || employee.MobileNo || employee.mobileNumber || employee.MobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
     const mobileNumber = rawMobile ? String(rawMobile).trim() : null;
 
-    const rawComm = employee.commissionRate !== undefined ? employee.commissionRate :
-                    (employee.commissionPercentage !== undefined ? employee.commissionPercentage :
+    const rawComm = employee.commissionRate !== undefined ? employee.commissionRate : employee.CommissionRate !== undefined ? employee.CommissionRate :
+                    (employee.commissionPercentage !== undefined ? employee.commissionPercentage : employee.CommissionPercentage !== undefined ? employee.CommissionPercentage :
                     (employee.commission !== undefined ? employee.commission : 0));
     const commissionRate = isNaN(Number(rawComm)) ? 0 : Number(rawComm);
 
-    const rawSalary = employee.basicSalary || employee.salary || employee.basicPay || employee.grossSalary;
+    const rawSalary = employee.basicSalary ?? employee.BasicSalary ?? employee.salary ?? employee.Salary ?? employee.basicPay ?? employee.grossSalary ?? employee.GrossSalary;
     const basicSalary = rawSalary !== undefined && rawSalary !== null ? Number(rawSalary) : 0;
 
     const { storeId, officeId } = await resolveStoreAndOffice(employee);
 
-    console.log('[Process] ✅ Valid employee payload:', {
-      name: employee.name || `${employee.firstName || ''} ${employee.lastName || ''}`.trim(),
-      code: empCode,
-      phone: mobileNumber,
-      commissionRate: commissionRate,
-      salary: basicSalary,
-      storeId: storeId
-    });
+    console.info('[Employee Webhook] Validated', { eventType: 'EMPLOYEE_CREATED', storeMapped: storeId !== null });
 
     const existing = await prisma.employee.findFirst({
       where: {
@@ -263,7 +251,7 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
     }).catch(() => null);
 
     if (existing) {
-      console.log('[Process] ⚠️ Employee already exists, applying payload as update:', existing.id);
+      console.info('[Employee Webhook] Existing employee matched; applying update');
       await processEmployeeUpdated(payload);
       return;
     }
@@ -275,9 +263,9 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
     const firstName = nameParts[0] || 'HopKid';
     const lastName = nameParts.slice(1).join(' ') || 'Employee';
 
-    const designation = employee.designation || employee.role || null;
+    const designation = employee.designation || employee.Designation || employee.role || employee.Role || null;
 
-    const rawJoiningDate = employee.joiningDate || employee.dateOfJoining || employee.dateofJoining ||
+    const rawJoiningDate = employee.joiningDate || employee.JoiningDate || employee.dateOfJoining || employee.DateOfJoining || employee.dateofJoining ||
                            employee.joining_date || employee.date_of_joining || employee.joinDate ||
                            employee.date_joined || data.joiningDate || data.dateOfJoining ||
                            data.dateofJoining || data.joining_date || data.date_of_joining || data.joinDate;
@@ -303,13 +291,7 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
       }
     });
 
-    console.log('[Process] ✅ Employee created:', {
-      id: newEmployee.id,
-      name: `${newEmployee.firstName} ${newEmployee.lastName}`,
-      code: newEmployee.employeeCode,
-      mobile: newEmployee.mobileNumber,
-      commission: newEmployee.commissionPercentage
-    });
+    console.info('[Employee Webhook] Employee persisted', { eventType: 'EMPLOYEE_CREATED', storeMapped: newEmployee.storeId !== null });
 
     if (basicSalary > 0) {
       console.log(`[Process] Creating Salary Structure with basicSalary: ₹${basicSalary}`);
@@ -348,23 +330,23 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
       action: 'EMPLOYEE_CREATED',
       entityType: 'Employee',
       entityId: newEmployee.id,
-      description: `HopKid Employee Created: ${newEmployee.firstName} ${newEmployee.lastName} (${newEmployee.employeeCode})`,
-      metadata: payload,
+      description: 'HopKid employee record created',
+      metadata: { eventType: 'EMPLOYEE_CREATED' },
       status: 'SUCCESS'
     }).catch(() => null);
 
     console.log('\n╔════════════════════════════════════════════════════════════╗');
     console.log('║ [EMPLOYEE CREATED] ✅ COMPLETE                             ║');
-    console.log(`║ Employee: ${newEmployee.firstName} ${newEmployee.lastName} (${newEmployee.employeeCode})`);
+
     console.log('╚════════════════════════════════════════════════════════════╝\n');
 
   } catch (error: any) {
-    console.error('[Process] 💥 FATAL ERROR:', error.message);
+    console.error('[Employee Webhook] Processing failed', { eventType: 'EMPLOYEE_CREATED', error: safeWebhookError(error) });
     await createWebhookLog({
       eventType: 'EMPLOYEE_CREATED',
       status: 'FAILED',
       payload: payload,
-      errorMessage: error.message
+      errorMessage: safeWebhookError(error)
     });
     throw error;
   }
@@ -377,9 +359,7 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
 router.post('/updated', async (req: Request, res: Response) => {
   const rawPayload = req.body;
 
-  console.log('\n╔════════════════════════════════════════════════════════════╗');
-  console.log('║ [EMPLOYEE UPDATED] Webhook received                        ║');
-  console.log('╚════════════════════════════════════════════════════════════╝');
+  console.info('[Employee Webhook] Received', { eventType: 'EMPLOYEE_UPDATED' });
 
   try {
     const idempotency = await checkWebhookIdempotency(rawPayload, 'EMPLOYEE_UPDATED');
@@ -402,11 +382,11 @@ router.post('/updated', async (req: Request, res: Response) => {
       duplicate: false,
     });
   } catch (err: any) {
-    console.error('[Employee Update] ❌ Error:', err.message);
+    console.error('[Employee Webhook] Failed', { eventType: 'EMPLOYEE_UPDATED', error: safeWebhookError(err) });
     res.status(500).json({
       success: false,
       message: 'Failed to process webhook.',
-      error: err.message,
+      error: 'PROCESSING_FAILED',
     });
   }
 });
@@ -418,7 +398,8 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     const { employee, identifier: empCode, name } = validateEmployeePayload(payload);
 
     const data = payload.data || payload;
-    const hopkidEmployeeId = employee.employeeID || employee.id ? String(employee.employeeID || employee.id).toLowerCase() : null;
+    const rawEmployeeId = employee.employeeID || employee.EmployeeID || employee.employeeId || employee.EmployeeId || employee.id;
+    const hopkidEmployeeId = rawEmployeeId ? String(rawEmployeeId).toLowerCase() : null;
 
     let existingEmployee = await prisma.employee.findFirst({
       where: {
@@ -430,13 +411,12 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     });
 
     if (!existingEmployee) {
-      console.warn('[Update] ⚠️ Employee not found, creating new via processEmployeeCreated...');
+      console.info('[Employee Webhook] Update target missing; creating employee record');
       await processEmployeeCreated(payload);
       return;
     }
 
-    const currentName = `${existingEmployee.firstName} ${existingEmployee.lastName}`;
-    console.log('[Update] ✅ Employee found:', currentName);
+    console.info('[Employee Webhook] Update target found');
 
     const updateData: any = {};
     const changes: string[] = [];
@@ -449,57 +429,57 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
       if (newFirst !== existingEmployee.firstName || newLast !== existingEmployee.lastName) {
         updateData.firstName = newFirst;
         updateData.lastName = newLast;
-        changes.push(`Name: ${currentName} → ${name}`);
+        changes.push('Name');
       }
     }
 
-    const rawMobile = employee.mobileNo || employee.mobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
+    const rawMobile = employee.mobileNo || employee.MobileNo || employee.mobileNumber || employee.MobileNumber || employee.phone || employee.phoneNumber || employee.contactNo;
     if (rawMobile !== undefined && rawMobile !== null) {
       const cleanMobile = String(rawMobile).trim();
       if (cleanMobile !== existingEmployee.mobileNumber) {
         updateData.mobileNumber = cleanMobile;
-        changes.push(`Phone: ${existingEmployee.mobileNumber || 'N/A'} → ${cleanMobile}`);
+        changes.push('Mobile number');
       }
     }
 
-    const rawComm = employee.commissionRate !== undefined ? employee.commissionRate :
-                    (employee.commissionPercentage !== undefined ? employee.commissionPercentage :
+    const rawComm = employee.commissionRate !== undefined ? employee.commissionRate : employee.CommissionRate !== undefined ? employee.CommissionRate :
+                    (employee.commissionPercentage !== undefined ? employee.commissionPercentage : employee.CommissionPercentage !== undefined ? employee.CommissionPercentage :
                     (employee.commission !== undefined ? employee.commission : undefined));
     if (rawComm !== undefined && rawComm !== null) {
       const newRate = isNaN(Number(rawComm)) ? 0 : Number(rawComm);
       if (newRate !== existingEmployee.commissionPercentage) {
         updateData.commissionPercentage = newRate;
-        changes.push(`Commission: ${existingEmployee.commissionPercentage}% → ${newRate}%`);
+        changes.push('Commission rate');
       }
     }
 
-    if (employee.designation !== undefined || employee.role !== undefined) {
-      const newDesig = employee.designation || employee.role || null;
+    if (employee.designation !== undefined || employee.Designation !== undefined || employee.role !== undefined || employee.Role !== undefined) {
+      const newDesig = employee.designation || employee.Designation || employee.role || employee.Role || null;
       if (newDesig !== existingEmployee.designation) {
         updateData.designation = newDesig;
-        changes.push(`Designation: ${existingEmployee.designation || 'N/A'} → ${newDesig}`);
+        changes.push('Designation');
       }
     }
 
     const newStatus = extractEmployeeStatus(employee);
     if (newStatus && newStatus !== existingEmployee.status) {
       updateData.status = newStatus;
-      changes.push(`Status: ${existingEmployee.status} → ${newStatus}`);
+      changes.push('Status');
     }
 
     if (hopkidEmployeeId && !existingEmployee.employeeID) {
       updateData.employeeID = hopkidEmployeeId;
-      changes.push(`HopKid ID linked: ${hopkidEmployeeId}`);
+      changes.push('HopKid ID linked');
     }
 
     const { storeId, officeId } = await resolveStoreAndOffice(employee);
     if (storeId !== null && storeId !== existingEmployee.storeId) {
       updateData.storeId = storeId;
       if (officeId) updateData.officeId = officeId;
-      changes.push(`Store/Branch ID: ${existingEmployee.storeId || 'None'} → ${storeId}`);
+      changes.push('Store/Branch assignment');
     }
 
-    const rawJoiningDate = employee.joiningDate || employee.dateOfJoining || employee.dateofJoining ||
+    const rawJoiningDate = employee.joiningDate || employee.JoiningDate || employee.dateOfJoining || employee.DateOfJoining || employee.dateofJoining || employee.dateofjoining ||
                            employee.joining_date || employee.date_of_joining || employee.joinDate ||
                            employee.date_joined || data.joiningDate || data.dateOfJoining ||
                            data.dateofJoining || data.joining_date || data.date_of_joining || data.joinDate;
@@ -507,14 +487,14 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
       const parsedJoiningDate = new Date(rawJoiningDate);
       if (!isNaN(parsedJoiningDate.getTime())) {
         updateData.joiningDate = parsedJoiningDate;
-        changes.push(`Joining Date: ${parsedJoiningDate.toISOString()}`);
+        changes.push('Joining date');
       }
     }
 
-    const rawSalary = employee.basicSalary || employee.salary || employee.basicPay || employee.grossSalary;
+    const rawSalary = employee.basicSalary ?? employee.BasicSalary ?? employee.salary ?? employee.Salary ?? employee.basicPay ?? employee.grossSalary ?? employee.GrossSalary;
     if (rawSalary !== undefined && rawSalary !== null) {
       const newSalary = Number(rawSalary);
-      changes.push(`Salary: ₹${newSalary}`);
+      changes.push('Salary');
 
       await prisma.salaryStructure.upsert({
         where: { employeeId: existingEmployee.id },
@@ -534,7 +514,7 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     }
 
     if (changes.length > 0) {
-      console.log('[Update] ✅ Changes applied:', changes);
+      console.info('[Employee Webhook] Changes applied', { changeCount: changes.length });
       updateData.updatedAt = new Date();
 
       await prisma.employee.update({
@@ -569,12 +549,12 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
     console.log('╚════════════════════════════════════════════════════════════╝\n');
 
   } catch (error: any) {
-    console.error('[Update] 💥 FATAL ERROR:', error.message);
+    console.error('[Employee Webhook] Processing failed', { eventType: 'EMPLOYEE_UPDATED', error: safeWebhookError(error) });
     await createWebhookLog({
       eventType: 'EMPLOYEE_UPDATED',
       status: 'FAILED',
       payload: payload,
-      errorMessage: error.message
+      errorMessage: safeWebhookError(error)
     });
     throw error;
   }
@@ -587,9 +567,7 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
 router.post('/deleted', async (req: Request, res: Response) => {
   const rawPayload = req.body;
 
-  console.log('\n╔════════════════════════════════════════════════════════════╗');
-  console.log('║ [EMPLOYEE DELETED] Webhook received                        ║');
-  console.log('╚════════════════════════════════════════════════════════════╝');
+  console.info('[Employee Webhook] Received', { eventType: 'EMPLOYEE_DELETED' });
 
   try {
     const idempotency = await checkWebhookIdempotency(rawPayload, 'EMPLOYEE_DELETED');
@@ -612,11 +590,11 @@ router.post('/deleted', async (req: Request, res: Response) => {
       duplicate: false,
     });
   } catch (err: any) {
-    console.error('[Employee Delete] ❌ Error:', err.message);
+    console.error('[Employee Webhook] Failed', { eventType: 'EMPLOYEE_DELETED', error: safeWebhookError(err) });
     res.status(500).json({
       success: false,
       message: 'Failed to process webhook.',
-      error: err.message,
+      error: 'PROCESSING_FAILED',
     });
   }
 });
@@ -628,7 +606,7 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
     const identifier = extractEmployeeIdentifier(payload);
     if (!identifier) throw new Error('Invalid employee deleted webhook: missing external employee ID/code.');
 
-    console.log('[Delete] Target employee identifier:', identifier);
+    console.info('[Employee Webhook] Delete target resolved');
 
     // ═════════════════════════════════════════════════════════════════════════
     // STEP 2: FIND EXISTING EMPLOYEE BEFORE DEACTIVATION
@@ -646,23 +624,17 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
     });
 
     if (!existingEmployee) {
-      console.warn('[Delete] ⚠️ Employee not found in local DB:', identifier);
+      console.info('[Employee Webhook] Delete target not found');
       await createWebhookLog({
         eventType: 'EMPLOYEE_DELETED',
         status: 'SUCCESS',
         payload: payload,
-        errorMessage: `Employee not found for identifier "${identifier}"`
+        errorMessage: 'EMPLOYEE_NOT_FOUND'
       });
       return;
     }
 
-    const empName = `${existingEmployee.firstName} ${existingEmployee.lastName}`.trim();
-    console.log('[Delete] ✅ Employee found in DB BEFORE deactivation:', {
-      id: existingEmployee.id,
-      name: empName,
-      code: existingEmployee.employeeCode,
-      store: existingEmployee.store?.name
-    });
+    console.info('[Employee Webhook] Delete target found');
 
     // ═════════════════════════════════════════════════════════════════════════
     // STEP 3: CREATE WEBHOOK LOG LINKED TO AUTHORITATIVE EMPLOYEE RECORD
@@ -689,17 +661,17 @@ export async function processEmployeeDeleted(payload: any): Promise<void> {
 
     console.log('\n╔════════════════════════════════════════════════════════════╗');
     console.log('║ [EMPLOYEE DELETED] ✅ COMPLETE                             ║');
-    console.log(`║ Employee: ${empName} (${existingEmployee.employeeCode})`);
-    console.log('║ Status: INACTIVE (soft deleted)                            ║');
+
+    console.info('[Employee Webhook] Employee deactivated', { eventType: 'EMPLOYEE_DELETED' });
     console.log('╚════════════════════════════════════════════════════════════╝\n');
 
   } catch (error: any) {
-    console.error('[Delete] 💥 FATAL ERROR:', error.message);
+    console.error('[Employee Webhook] Processing failed', { eventType: 'EMPLOYEE_DELETED', error: safeWebhookError(error) });
     await createWebhookLog({
       eventType: 'EMPLOYEE_DELETED',
       status: 'FAILED',
       payload: payload,
-      errorMessage: error.message
+      errorMessage: safeWebhookError(error)
     });
     throw error;
   }

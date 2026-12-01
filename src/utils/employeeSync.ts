@@ -42,7 +42,7 @@ export async function syncStoresAndOffices(): Promise<void> {
             maxPunchRadiusMeters: store.maxPunchRadiusMeters || 50.0,
           }
         });
-        console.log(`✅ [syncStoresAndOffices] Created matching Office for Store "${store.name}"`);
+        console.log('[syncStoresAndOffices] Created matching office');
       } else {
         // Update matching office with store values
         office = await prisma.office.update({
@@ -56,7 +56,7 @@ export async function syncStoresAndOffices(): Promise<void> {
             maxPunchRadiusMeters: store.maxPunchRadiusMeters || 50.0,
           }
         });
-        console.log(`✅ [syncStoresAndOffices] Updated matching Office coordinates/radius for Store "${store.name}" to Lat: ${store.latitude}, Lng: ${store.longitude}, Radius: ${store.maxPunchRadiusMeters}m`);
+        console.log('[syncStoresAndOffices] Updated matching office');
       }
     }
 
@@ -81,12 +81,12 @@ export async function syncStoresAndOffices(): Promise<void> {
             where: { id: emp.id },
             data: { officeId: matchingOffice.id }
           });
-          console.log(`✅ [syncStoresAndOffices] Synced employee "${emp.firstName} ${emp.lastName}" officeId to "${matchingOffice.name}"`);
+          console.log('[syncStoresAndOffices] Employee office mapping updated');
         }
       }
     }
   } catch (error) {
-    console.error('❌ [syncStoresAndOffices] Error syncing stores and offices:', error);
+    console.error('[syncStoresAndOffices] Mapping sync failed', { errorName: error instanceof Error ? error.name : 'Error' });
   }
 }
 
@@ -119,7 +119,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
     }
 
     const result = (await response.json()) as any;
-    const dataList = result?.data;
+    const dataList = result?.data ?? result?.Data;
     if (!Array.isArray(dataList)) {
       throw new Error('HopKid employee endpoint returned an unsupported response: expected a data array. No records were imported.');
     }
@@ -132,11 +132,28 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
     let invalidCount = 0;
 
     for (const [index, emp] of dataList.entries()) {
-      if (!emp || typeof emp !== 'object' || !String(emp.employeeCode ?? '').trim() || !String(emp.employeeName ?? '').trim() || typeof emp.isActive !== 'boolean') {
+      const code = emp?.employeeCode ?? emp?.EmployeeCode;
+      const fullName = emp?.employeeName ?? emp?.EmployeeName;
+      const active = emp?.isActive ?? emp?.IsActive;
+      if (!emp || typeof emp !== 'object' || !String(code ?? '').trim() || !String(fullName ?? '').trim() || ![true, false, 'true', 'false', 1, 0, '1', '0'].includes(active)) {
         invalidCount++;
-        console.error('[syncHopkidEmployees] Rejected invalid provider record', { recordIndex: index, missingEmployeeCode: !String(emp?.employeeCode ?? '').trim(), missingEmployeeName: !String(emp?.employeeName ?? '').trim(), invalidEmploymentStatus: typeof emp?.isActive !== 'boolean' });
+        console.error('[syncHopkidEmployees] Rejected invalid provider record', { recordIndex: index, missingEmployeeCode: !String(code ?? '').trim(), missingEmployeeName: !String(fullName ?? '').trim(), invalidEmploymentStatus: active === undefined || active === null });
         continue;
       }
+
+      const normalized = {
+        employeeCode: String(code).trim(),
+        employeeName: String(fullName).trim(),
+        isActive: active === true || active === 1 || active === '1' || String(active).toLowerCase() === 'true',
+        employeeID: emp.employeeID ?? emp.EmployeeID ?? emp.employeeId ?? emp.EmployeeId,
+        mobileNo: emp.mobileNo ?? emp.MobileNo ?? emp.mobileNumber ?? emp.MobileNumber,
+        dateofJoining: emp.dateofJoining ?? emp.DateOfJoining ?? emp.dateOfJoining ?? emp.JoiningDate,
+        commissionPercentage: emp.commissionPercentage ?? emp.CommissionPercentage ?? emp.commissionRate ?? emp.CommissionRate,
+        designation: emp.designation ?? emp.Designation,
+        branchName: emp.branchName ?? emp.BranchName ?? emp.storeName ?? emp.StoreName,
+        branchId: emp.branchId ?? emp.BranchId ?? emp.branchID ?? emp.BranchID,
+      };
+      Object.assign(emp, normalized);
 
       let localStoreId: number | null = null;
       let localOfficeId: number | null = null;
@@ -146,25 +163,22 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
         let store = await prisma.store.findFirst({
           where: { name: emp.branchName }
         });
-        if (!store) {
-          const baseCode = emp.branchName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 10).toUpperCase();
-          const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
-          const storeCode = `${baseCode.substring(0, 8)}_${randomSuffix}`;
-          store = await prisma.store.create({
-            data: {
-              name: emp.branchName,
-              code: storeCode,
-              posCredential: { create: await defaultPOSCredential() },
-            }
-          });
+        if (!store && emp.branchId && /^\d+$/.test(String(emp.branchId))) {
+          store = await prisma.store.findUnique({ where: { id: Number(emp.branchId) } });
         }
-        localStoreId = store.id;
+        if (!store) {
+          store = await prisma.store.findFirst({ where: { name: { equals: String(emp.branchName), mode: 'insensitive' } } });
+        }
+        if (!store) {
+          console.warn('[syncHopkidEmployees] Branch mapping not found; employee will remain unassigned', { recordIndex: index });
+        }
+        if (store) localStoreId = store.id;
 
         // Find or create matching Office
         let office = await prisma.office.findFirst({
           where: { name: emp.branchName }
         });
-        if (!office) {
+        if (!office && store) {
           const baseCode = emp.branchName.replace(/[^a-zA-Z0-9]/g, '').substring(0, 10).toUpperCase();
           const randomSuffix = Math.random().toString(36).substring(2, 7).toUpperCase();
           const officeCode = `${baseCode.substring(0, 8)}_${randomSuffix}`;
@@ -179,11 +193,11 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
             }
           });
         }
-        localOfficeId = office.id;
+        localOfficeId = office?.id ?? null;
       }
 
-      const firstName = emp.employeeName ? emp.employeeName.split(' ')[0] : 'Employee';
-      const lastName = emp.employeeName ? emp.employeeName.split(' ').slice(1).join(' ') : '';
+      const firstName = emp.employeeName.split(' ')[0] || 'Employee';
+      const lastName = emp.employeeName.split(' ').slice(1).join(' ');
       const mobileNumber = emp.mobileNo || '';
       const joiningDate = emp.dateofJoining ? new Date(emp.dateofJoining) : null;
       if (joiningDate && isNaN(joiningDate.getTime())) {
@@ -210,7 +224,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
 
       if (existingEmployee) {
         if (existingEmployee.source === 'MANUAL') {
-          console.log(`⚠️ [syncHopkidEmployees] Skipped manual employee: Code ${emp.employeeCode} (${existingEmployee.firstName} ${existingEmployee.lastName})`);
+          console.log('[syncHopkidEmployees] Preserved matching manually managed employee');
           skippedCount++;
           continue;
         }

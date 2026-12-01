@@ -1933,7 +1933,10 @@ export async function createWebhookLog(data: {
 }): Promise<any> {
   try {
     const normalizedType = normalizeEventType(data.eventType, 'INVOICE_CREATED', data.payload);
-    const payloadStr = typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload);
+    const employeeEvent = String(data.eventType || '').toUpperCase().startsWith('EMPLOYEE_');
+    const payloadStr = employeeEvent
+      ? JSON.stringify({ redacted: true, eventType: String(data.eventType).toUpperCase() })
+      : (typeof data.payload === 'string' ? data.payload : JSON.stringify(data.payload));
     const meta = extractWebhookMeta(data.payload);
     const resolvedEventId = data.eventId || meta.eventId || null;
 
@@ -1942,9 +1945,9 @@ export async function createWebhookLog(data: {
         eventType: normalizedType,
         status: data.status || 'SUCCESS',
         payload: payloadStr,
-        billId: data.billId || meta.billId || null,
+        billId: employeeEvent ? null : (data.billId || meta.billId || null),
         eventId: resolvedEventId ? String(resolvedEventId) : null,
-        amount: data.amount !== undefined && data.amount !== null ? Number(data.amount) : (meta.amount || null),
+        amount: employeeEvent ? null : (data.amount !== undefined && data.amount !== null ? Number(data.amount) : (meta.amount || null)),
         employeeId: data.employeeId || null,
         errorMessage: data.errorMessage || null,
         processedAt: new Date(),
