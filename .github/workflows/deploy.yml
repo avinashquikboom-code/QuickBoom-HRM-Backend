@@ -17,7 +17,7 @@ concurrency:
 # The old Mumbai/VPS secrets (AWS_REGION, ECR_REPOSITORY, VPS_*) are no longer used.
 # Runtime secrets (DATABASE_URL, JWT_*, ...) live in /var/www/hrm/.env on the server, never in GitHub.
 env:
-  AWS_REGION: ap-southeast-2
+  AWS_REGION: ap-south-1
   ECR_REPOSITORY: hrm-backend
   EC2_HOST: ${{ secrets.EC2_HOST }}
   EC2_USER: ${{ secrets.EC2_USER }}
