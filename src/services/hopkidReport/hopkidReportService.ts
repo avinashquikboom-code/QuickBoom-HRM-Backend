@@ -40,7 +40,31 @@ export interface ReportDefinition {
     export?: boolean;
   };
   description?: string;
+  /**
+   * Which row fields (as HopKid actually returns them) carry the salesman,
+   * quantity and amount. Used by clients for the Salesman Name column and the
+   * Grand Total row, and by the backend to total un-paged GET reports.
+   */
+  reportColumns?: ReportColumnConfig;
 }
+
+export interface ReportColumnConfig {
+  salesmanField?: string;
+  quantityField?: string;
+  amountField?: string;
+  /** Row column -> HopKid `totals` key, where HopKid names them differently. */
+  totalsKeyMap?: Record<string, string>;
+}
+
+// Verified against live HopKid responses (Reports/SalesandItemReport & co.):
+// rows carry `employee`, `qty`, `netAmount`; `totals` carries
+// { recordCount, qty, taxable, netAmount, profit, netProfit }.
+const SALES_ITEM_COLUMNS: ReportColumnConfig = {
+  salesmanField: 'employee',
+  quantityField: 'qty',
+  amountField: 'netAmount',
+  totalsKeyMap: { taxableAmount: 'taxable' },
+};
 
 export interface ReportRequestPayload {
   fromDate?: string;
@@ -85,6 +109,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, search: true, pagination: true, export: true },
     description: 'Detailed item-level sales register with invoices, items, and tax breakdowns.',
+    reportColumns: SALES_ITEM_COLUMNS,
   },
   'sales/brand-wise': {
     key: 'sales/brand-wise',
@@ -95,6 +120,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, brand: true, search: true, pagination: true, export: true },
     description: 'Item sales register filtered by brand and branch.',
+    reportColumns: SALES_ITEM_COLUMNS,
   },
   'sales/returns': {
     key: 'sales/returns',
@@ -105,6 +131,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, search: true, pagination: true, export: true },
     description: 'Register of sales returns and credit note items.',
+    reportColumns: SALES_ITEM_COLUMNS,
   },
   'sales/brand-wise-returns': {
     key: 'sales/brand-wise-returns',
@@ -115,6 +142,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, brand: true, search: true, pagination: true, export: true },
     description: 'Sales return item register filtered by brand.',
+    reportColumns: SALES_ITEM_COLUMNS,
   },
   'sales/daily-summary': {
     key: 'sales/daily-summary',
@@ -135,6 +163,8 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, brand: true, search: true, pagination: true, export: true },
     description: 'Aggregated sales summary grouped by brand.',
+    // Rows: { brand, branchName, qty, ..., totalAmount }; totals use the same keys.
+    reportColumns: { quantityField: 'qty', amountField: 'totalAmount' },
   },
   'sales/employee-summary': {
     key: 'sales/employee-summary',
@@ -143,8 +173,12 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     endpoint: 'Reports/GetEmployeeSalesSummary',
     method: 'GET',
     payloadType: 'query_params',
-    supportedFilters: { dateRange: true, branch: true },
+    // HopKid returns the full list un-paged; the backend pages and totals it.
+    supportedFilters: { dateRange: true, branch: true, pagination: true },
     description: 'Sales summary grouped by employee.',
+    // Rows: { employeeName, employeeCode, invoiceNo, grossAmount, finalAmount }.
+    // grossAmount repeats on every line of an invoice, so it is not summed.
+    reportColumns: { salesmanField: 'employeeName', amountField: 'finalAmount' },
   },
 
   // ─── 5.2 Purchase Reports (6) ───────────────────────────────────────────────────────
@@ -499,8 +533,52 @@ export class HopKidReportService {
       body.pageSize = 10000;
     }
 
+    if (isExport && def.reportColumns) {
+      // HopKid's export mode returns a bare array without `totals`. Ask HopKid
+      // for its own totals with the same filters (paged mode, smallest page) so
+      // the exported Grand Total is HopKid's figure, identical to the on-screen one.
+      const [response, totalsResponse] = await Promise.all([
+        hopkidApiClient.post(def.endpoint, body),
+        hopkidApiClient
+          .post(def.endpoint, { ...body, isExport: false, pageNumber: 1, pageSize: 10 })
+          .catch(err => {
+            console.warn(`[HopKidReportService] Totals lookup for export of '${def.key}' failed:`, err?.message);
+            return null;
+          }),
+      ]);
+      const result = this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
+      const totals = this.normalizeResponse(totalsResponse, false).data.totals;
+      if (!result.data.totals && totals) {
+        result.data.totals = totals;
+        if (typeof totals.recordCount === 'number' && totals.recordCount !== result.data.items.length) {
+          console.warn(
+            `[HopKidReportService] Export of '${def.key}' returned ${result.data.items.length} rows but HopKid totals report ${totals.recordCount}.`
+          );
+        }
+      }
+      return result;
+    }
+
     const response = await hopkidApiClient.post(def.endpoint, body);
     return this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
+  }
+
+  /**
+   * Totals for a report whose complete filtered result set is in hand
+   * (HopKid returned it un-paged). Sums only the configured row fields.
+   */
+  private computeTotals(items: any[], cols: ReportColumnConfig): Record<string, number> {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const sum = (field: string) =>
+      round2(items.reduce((acc, row) => {
+        const n = Number(row?.[field]);
+        return Number.isFinite(n) ? acc + n : acc;
+      }, 0));
+
+    const totals: Record<string, number> = { recordCount: items.length };
+    if (cols.quantityField) totals[cols.quantityField] = sum(cols.quantityField);
+    if (cols.amountField) totals[cols.amountField] = sum(cols.amountField);
+    return totals;
   }
 
   /**
@@ -563,7 +641,30 @@ export class HopKidReportService {
     }
 
     const response = await hopkidApiClient.get(def.endpoint, queryParams);
-    return this.normalizeResponse(response, false, 1, 100);
+    // Values may arrive as query-string text, so 'false' must not count as true.
+    const isExport = rawPayload.isExport === true || String(rawPayload.isExport) === 'true';
+    const result = this.normalizeResponse(response, isExport, 1, 100);
+
+    if (!def.reportColumns) return result;
+
+    // HopKid returns the whole filtered list here, so totals are computed over
+    // all of it before any page is cut, which keeps them independent of paging.
+    const allItems = result.data.items;
+    if (!result.data.totals) {
+      result.data.totals = this.computeTotals(allItems, def.reportColumns);
+    }
+
+    if (def.supportedFilters.pagination && !isExport) {
+      const pageSize = Math.min(Math.max(10, Number(rawPayload.pageSize) || 100), 500);
+      const lastPage = Math.max(1, Math.ceil(allItems.length / pageSize));
+      const pageNumber = Math.min(Math.max(1, Number(rawPayload.pageNumber) || 1), lastPage);
+      result.data.items = allItems.slice((pageNumber - 1) * pageSize, pageNumber * pageSize);
+      result.data.totalCount = allItems.length;
+      result.data.pageNumber = pageNumber;
+      result.data.pageSize = pageSize;
+    }
+
+    return result;
   }
 
   /**
