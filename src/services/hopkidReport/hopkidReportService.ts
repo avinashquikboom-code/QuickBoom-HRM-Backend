@@ -6,6 +6,16 @@
 
 import { hopkidApiClient, HopKidReportError } from './hopkidApiClient';
 import { hopkidFilterService } from './hopkidFilterService';
+import { prisma } from '../../utils/db';
+
+const SALESMAN_REPORT_KEYS = new Set<string>([
+  'sales/item-register',
+  'sales/brand-wise',
+  'sales/returns',
+  'sales/brand-wise-returns',
+  'sales/employee-summary',
+  'vasy/sales',
+]);
 
 export type ReportCategory = 'sales' | 'purchase' | 'stock' | 'stock-transfer' | 'vasy';
 
@@ -384,15 +394,26 @@ export class HopKidReportService {
   ): Promise<HopKidReportResult> {
     const def = this.getDefinition(reportKey);
 
+    let result: HopKidReportResult;
     if (def.method === 'GET') {
-      return this.executeGetReport(def, rawPayload);
+      result = await this.executeGetReport(def, rawPayload);
+    } else if (def.payloadType === 'special_json_branches') {
+      result = await this.executeSpecialBranchReport(def, rawPayload);
+    } else {
+      result = await this.executeStandardPostReport(def, rawPayload);
     }
 
-    if (def.payloadType === 'special_json_branches') {
-      return this.executeSpecialBranchReport(def, rawPayload);
+    if (SALESMAN_REPORT_KEYS.has(def.key) && result.data.items.length > 0) {
+      result = {
+        ...result,
+        data: {
+          ...result.data,
+          items: await this.enrichSalesmanName(result.data.items),
+        },
+      };
     }
 
-    return this.executeStandardPostReport(def, rawPayload);
+    return result;
   }
 
   /**
@@ -543,6 +564,89 @@ export class HopKidReportService {
 
     const response = await hopkidApiClient.get(def.endpoint, queryParams);
     return this.normalizeResponse(response, false, 1, 100);
+  }
+
+  /**
+   * Resolves a consistent `salesmanName` field for salesman-applicable reports
+   * using the actual HopKid response fields (`employee`, `employeeName`, `salesMan`)
+   * with an optional DB fallback via `CommissionTransaction` by invoice number.
+   */
+  private async enrichSalesmanName(items: any[]): Promise<any[]> {
+    if (!Array.isArray(items) || items.length === 0) return items;
+
+    const extractDirectName = (row: Record<string, any>): string => {
+      const candidates = [row.salesmanName, row.employee, row.employeeName, row.salesMan];
+      for (const c of candidates) {
+        if (typeof c === 'string' && c.trim().length > 0) {
+          return c.trim();
+        }
+      }
+      return '';
+    };
+
+    const missingInvoices = new Set<string>();
+    for (const row of items) {
+      if (!row || typeof row !== 'object') continue;
+      if (!extractDirectName(row)) {
+        const inv = typeof row.invoiceNo === 'string'
+          ? row.invoiceNo.trim()
+          : typeof row.voucherNo === 'string'
+            ? row.voucherNo.trim()
+            : '';
+        if (inv) missingInvoices.add(inv);
+      }
+    }
+
+    const dbSalesmanByInvoice = new Map<string, string>();
+    if (missingInvoices.size > 0) {
+      try {
+        const invList = Array.from(missingInvoices);
+        const txMatches = await prisma.commissionTransaction.findMany({
+          where: {
+            OR: [
+              { invoiceNumber: { in: invList } },
+              { billId: { in: invList } },
+            ],
+          },
+          select: {
+            invoiceNumber: true,
+            billId: true,
+            employee: {
+              select: { firstName: true, lastName: true },
+            },
+          },
+        });
+
+        for (const tx of txMatches) {
+          const fullName = `${tx.employee?.firstName || ''} ${tx.employee?.lastName || ''}`.trim();
+          if (!fullName) continue;
+          if (tx.invoiceNumber && !dbSalesmanByInvoice.has(tx.invoiceNumber.trim())) {
+            dbSalesmanByInvoice.set(tx.invoiceNumber.trim(), fullName);
+          }
+          if (tx.billId && !dbSalesmanByInvoice.has(tx.billId.trim())) {
+            dbSalesmanByInvoice.set(tx.billId.trim(), fullName);
+          }
+        }
+      } catch (err) {
+        // DB fallback is best-effort; never fail a HopKid report if DB lookup is unavailable.
+        console.warn('[HopKidReportService] DB salesman lookup skipped:', err instanceof Error ? err.message : err);
+      }
+    }
+
+    return items.map((row) => {
+      if (!row || typeof row !== 'object') return row;
+      const direct = extractDirectName(row);
+      const inv = typeof row.invoiceNo === 'string'
+        ? row.invoiceNo.trim()
+        : typeof row.voucherNo === 'string'
+          ? row.voucherNo.trim()
+          : '';
+      const resolved = direct || (inv ? dbSalesmanByInvoice.get(inv) || '' : '') || 'Not Assigned';
+      return {
+        ...row,
+        salesmanName: resolved,
+      };
+    });
   }
 
   /**
