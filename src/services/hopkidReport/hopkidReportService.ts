@@ -751,6 +751,19 @@ export class HopKidReportService {
   }
 
   /**
+   * Strips repeated per-row `totalCount` metadata from individual report rows
+   * so overall record count is only returned at the report envelope / totals level.
+   */
+  private stripRowTotalCount(items: any[]): any[] {
+    if (!Array.isArray(items) || items.length === 0) return items;
+    return items.map((row) => {
+      if (!row || typeof row !== 'object' || !('totalCount' in row)) return row;
+      const { totalCount: _removedTotalCount, ...rest } = row;
+      return rest;
+    });
+  }
+
+  /**
    * Normalizes paginated or raw array responses into a consistent structure.
    */
   private normalizeResponse(
@@ -763,12 +776,18 @@ export class HopKidReportService {
 
     // Case 1: Standard paginated object { items: [], totalCount: 2237, pageNumber: 1, pageSize: 100, totals: {} }
     if (rawData && typeof rawData === 'object' && !Array.isArray(rawData) && Array.isArray(rawData.items)) {
+      const rowTotalCount = typeof rawData.items[0]?.totalCount === 'number' ? rawData.items[0].totalCount : undefined;
+      const totalCount =
+        typeof rawData.totalCount === 'number'
+          ? rawData.totalCount
+          : rowTotalCount ?? rawData.items.length;
+      const items = this.stripRowTotalCount(rawData.items);
       return {
         success: true,
         message: response?.message || '',
         data: {
-          items: rawData.items,
-          totalCount: typeof rawData.totalCount === 'number' ? rawData.totalCount : rawData.items.length,
+          items,
+          totalCount,
           pageNumber: typeof rawData.pageNumber === 'number' ? rawData.pageNumber : fallbackPageNumber,
           pageSize: typeof rawData.pageSize === 'number' ? rawData.pageSize : fallbackPageSize,
           totals: rawData.totals || null,
@@ -779,14 +798,17 @@ export class HopKidReportService {
 
     // Case 2: Plain array returned (e.g. isExport: true, GET endpoints, or special stock reports)
     if (Array.isArray(rawData)) {
+      const rowTotalCount = typeof rawData[0]?.totalCount === 'number' ? rawData[0].totalCount : undefined;
+      const totalCount = rowTotalCount ?? rawData.length;
+      const items = this.stripRowTotalCount(rawData);
       return {
         success: true,
         message: response?.message || '',
         data: {
-          items: rawData,
-          totalCount: rawData.length,
+          items,
+          totalCount,
           pageNumber: 1,
-          pageSize: rawData.length,
+          pageSize: items.length,
           totals: null,
         },
         isExport,
