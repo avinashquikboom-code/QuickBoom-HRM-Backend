@@ -42,6 +42,7 @@ export const authMiddleware = async (
     '/api/webhook',
     '/api/hopkid',
     '/api/webhooks',
+    '/api/public/survey',
   ];
 
   const fullPath = req.originalUrl ? req.originalUrl.split('?')[0] : req.path;

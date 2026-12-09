@@ -2197,3 +2197,87 @@ model OvertimeRecord {
   @@index([payrollId])
 }
 
+// ─── Public Partner Survey System ─────────────────────────────────────────────
+model PartnerSurvey {
+  id          Int                       @id @default(autoincrement())
+  title       String
+  description String?                   @db.Text
+  publicToken String                    @unique
+  isPublished Boolean                   @default(false)
+  isActive    Boolean                   @default(true)
+  expiresAt   DateTime?
+  createdBy   Int?
+  createdAt   DateTime                  @default(now())
+  updatedAt   DateTime                  @updatedAt
+  submissions PartnerSurveySubmission[]
+
+  @@index([publicToken])
+  @@index([isPublished, isActive])
+  @@index([createdAt])
+}
+
+model PartnerSurveySubmission {
+  id                     Int                          @id @default(autoincrement())
+  submissionCode         String                       @unique
+  surveyId               Int
+  // Section 1: Organization Details
+  organizationName       String
+  organizationType       String
+  address                String                       @db.Text
+  city                   String
+  websiteOrSocial        String?
+  // Section 2: Contact Person Details
+  contactPersonName      String
+  designation            String
+  mobileNumber           String
+  whatsappNumber         String?
+  email                  String
+  // Section 3: Collaboration Details
+  collaborationInterests String[]
+  expectedParticipants   String?
+  preferredDatePeriod    String?
+  eventActivityName      String?
+  additionalNotes        String?                      @db.Text
+  // Section 4: Confirmation & Authorization
+  confirmed              Boolean                      @default(false)
+  authorizedPersonName   String
+  submissionFormDate     String
+  hopkidRepresentative   String?
+  authorizedSignature    String
+  // Review & Audit Metadata
+  reviewStatus           String                       @default("PENDING") // PENDING, REVIEWED, CONTACTED, APPROVED, REJECTED
+  reviewedBy             String?
+  reviewedAt             DateTime?
+  internalNotes          String?                      @db.Text
+  idempotencyKey         String?                      @unique
+  submitterIpHash        String?
+  submittedAt            DateTime                     @default(now())
+  updatedAt              DateTime                     @updatedAt
+
+  survey                 PartnerSurvey                @relation(fields: [surveyId], references: [id], onDelete: Cascade)
+  reviewHistory          PartnerSurveyReviewHistory[]
+
+  @@index([surveyId])
+  @@index([reviewStatus])
+  @@index([organizationType])
+  @@index([city])
+  @@index([submittedAt])
+  @@index([surveyId, mobileNumber, email])
+}
+
+model PartnerSurveyReviewHistory {
+  id             Int                     @id @default(autoincrement())
+  submissionId   Int
+  previousStatus String?
+  newStatus      String
+  notes          String?                 @db.Text
+  reviewedBy     String
+  createdAt      DateTime                @default(now())
+
+  submission     PartnerSurveySubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([submissionId])
+  @@index([createdAt])
+}
+
+
