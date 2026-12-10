@@ -553,13 +553,18 @@ class PayrollService {
   /**
    * Automatically generate payroll for completed period with strict idempotency (no duplicates)
    */
-  async autoGenerateMonthlyPayroll(month: number, year: number): Promise<{ processed: number; skipped: number; totalAmount: number }> {
+  async autoGenerateMonthlyPayroll(
+    month: number,
+    year: number,
+    options: { allowOpenMonth?: boolean } = {},
+  ): Promise<{ processed: number; skipped: number; totalAmount: number }> {
     try {
-      // Bulk generation only for a month that has ended (IST). Generating an
-      // open month stores partial attendance as if it were the whole month.
+      // By default, bulk generation runs only for a month that has ended (IST).
+      // allowOpenMonth is for the admin slip list, which shows in-progress
+      // drafts; those stay "Pending Approval" and are recalculated on every view.
       const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
       const currentPeriod = nowIst.getUTCFullYear() * 12 + nowIst.getUTCMonth();
-      if (year * 12 + (month - 1) >= currentPeriod) {
+      if (!options.allowOpenMonth && year * 12 + (month - 1) >= currentPeriod) {
         console.log(`ℹ️ [AutoPayroll] ${month}/${year} has not ended yet. Skipping bulk generation.`);
         return { processed: 0, skipped: 0, totalAmount: 0 };
       }

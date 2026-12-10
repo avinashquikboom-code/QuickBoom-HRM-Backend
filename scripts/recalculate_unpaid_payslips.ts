@@ -10,11 +10,12 @@
  *
  *   npx ts-node --transpile-only scripts/recalculate_unpaid_payslips.ts --from=2026-10 --to=2026-11
  *   ... --include-approved   also recalculate APPROVED (not paid) slips; they go back to "Pending Approval"
+ *   ... --include-current-month  also reset the open month's auto-approved slips to drafts
  *   ... --employee=123       limit to one employee id
  *   ... --apply              write the changes
  *
  * PAID / DISBURSED / COMPLETED slips are never touched. The current (open)
- * month is skipped. Employees with no salary structure are skipped and listed
+ * month is skipped unless --include-current-month is given. Employees with no salary structure are skipped and listed
  * (calculating them would create a default structure).
  */
 import { prisma } from '../src/utils/db';
@@ -26,6 +27,7 @@ const flag = (name: string) => args.includes(`--${name}`);
 
 const apply = flag('apply');
 const includeApproved = flag('include-approved');
+const includeCurrentMonth = flag('include-current-month');
 const employeeFilter = arg('employee') ? Number(arg('employee')) : undefined;
 
 function parsePeriod(value: string | undefined, label: string): { year: number; month: number } {
@@ -42,7 +44,7 @@ async function main() {
   const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
   const openPeriod = nowIst.getUTCFullYear() * 12 + nowIst.getUTCMonth();
   const fromKey = from.year * 12 + from.month - 1;
-  const toKey = Math.min(to.year * 12 + to.month - 1, openPeriod - 1);
+  const toKey = Math.min(to.year * 12 + to.month - 1, includeCurrentMonth ? openPeriod : openPeriod - 1);
 
   console.log(`${apply ? 'APPLY' : 'DRY RUN'}: ${from.month}/${from.year} to ${(toKey % 12) + 1}/${Math.floor(toKey / 12)}` +
     `${includeApproved ? ', including APPROVED slips' : ''}${employeeFilter ? `, employee ${employeeFilter}` : ''}`);

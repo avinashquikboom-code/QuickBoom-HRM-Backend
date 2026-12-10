@@ -737,7 +737,7 @@ export const getAdminPayrollSlips = async (
     // If querying a specific month/year and 0 payslips exist, auto-generate payroll for all active employees
     if (slips.length === 0 && targetMonth !== null && targetYear !== null) {
       console.log(`ℹ️ [PayslipManager] No payslips found for ${targetMonth}/${targetYear}. Auto-generating payroll...`);
-      await payrollService.autoGenerateMonthlyPayroll(targetMonth, targetYear);
+      await payrollService.autoGenerateMonthlyPayroll(targetMonth, targetYear, { allowOpenMonth: true });
 
       slips = await prisma.payslip.findMany({
         where: whereClause,
