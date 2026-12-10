@@ -9,24 +9,17 @@ import payrollService from './payrollService';
 export function initPayrollCron() {
   console.log('⏰ [Payroll Cron] Initializing automatic monthly payroll scheduler...');
 
-  // Daily check at Midnight (00:00 IST)
-  cron.schedule('0 0 * * *', async () => {
+  // Daily at 00:30 IST. Only the previous (closed) month is generated: a
+  // current-month run would save partial attendance. Re-running daily keeps
+  // unapproved slips in step with late corrections; approved or paid slips are
+  // left alone by savePayslip.
+  cron.schedule('30 0 * * *', async () => {
     try {
-      const now = new Date();
-      const currentDay = now.getDate();
-      const currentMonth = now.getMonth() + 1;
-      const currentYear = now.getFullYear();
-
-      // Automatically generate for the previous month on the 1st of the month,
-      // or for the current month if day is 28th or later.
-      let targetMonth = currentMonth;
-      let targetYear = currentYear;
-
-      if (currentDay === 1) {
-        // Run for previous month on 1st day of month
-        targetMonth = currentMonth === 1 ? 12 : currentMonth - 1;
-        targetYear = currentMonth === 1 ? currentYear - 1 : currentYear;
-      }
+      const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+      const currentMonth = nowIst.getUTCMonth() + 1;
+      const currentYear = nowIst.getUTCFullYear();
+      const targetMonth = currentMonth === 1 ? 12 : currentMonth - 1;
+      const targetYear = currentMonth === 1 ? currentYear - 1 : currentYear;
 
       console.log(`🔄 [Payroll Cron] Running automated payroll check for ${targetMonth}/${targetYear}...`);
       const result = await payrollService.autoGenerateMonthlyPayroll(targetMonth, targetYear);
@@ -34,5 +27,5 @@ export function initPayrollCron() {
     } catch (error) {
       console.error('❌ [Payroll Cron] Automated payroll generation error:', error);
     }
-  });
+  }, { timezone: 'Asia/Kolkata' });
 }

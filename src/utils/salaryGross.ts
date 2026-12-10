@@ -152,6 +152,7 @@ export function buildPayslipEarningLines(input: {
   extraHolidayPayout?: number | null;
   extraWeeklyOffPayout?: number | null;
   extraAttendancePayout?: number | null;
+  overtimeAmount?: number | null;
 }): { lines: PayslipEarningLine[]; extraPayout: number; displayedGrossEarnings: number } {
   const lines: PayslipEarningLine[] = [];
   const push = (name: string, amount: number | null | undefined, always = false) => {
@@ -175,6 +176,7 @@ export function buildPayslipEarningLines(input: {
     push('Holiday / Weekly Off Payout', extraPayout);
   }
   push('Approved Extra Attendance Pay', input.extraAttendancePayout);
+  push('Approved Overtime', input.overtimeAmount);
   const displayedGrossEarnings = money(lines.reduce((sum, line) => sum + line.amount, 0));
   return { lines, extraPayout, displayedGrossEarnings };
 }
@@ -191,6 +193,7 @@ export function reconcileOfficialPayslipDisplay(input: {
   extraHolidayPayout?: number | null;
   extraWeeklyOffPayout?: number | null;
   extraAttendancePayout?: number | null;
+  overtimeAmount?: number | null;
   totalDeductions?: number | null;
   reimbursements?: number | null;
   rkdIncentive?: number | null;
@@ -198,8 +201,9 @@ export function reconcileOfficialPayslipDisplay(input: {
 }) {
   const breakdown = buildPayslipEarningLines(input);
   const settlement = computePayrollSettlement({
-    baseGrossEarnings: money(breakdown.displayedGrossEarnings - breakdown.extraPayout - n(input.extraAttendancePayout)),
+    baseGrossEarnings: money(breakdown.displayedGrossEarnings - breakdown.extraPayout - n(input.extraAttendancePayout) - n(input.overtimeAmount)),
     extraAttendancePay: input.extraAttendancePayout,
+    overtime: input.overtimeAmount,
     holidayWeeklyOffPay: breakdown.extraPayout,
     totalDeductions: input.totalDeductions,
     reimbursements: input.reimbursements,

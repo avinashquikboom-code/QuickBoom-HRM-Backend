@@ -565,24 +565,17 @@ export class DateWiseSalaryService {
       holidayWorkedCount +
       weeklyOffWorkedCount;
 
-    const fullyCovered =
-      absentCount === 0 &&
-      halfDayCount === 0 &&
-      unpaidLeaveCount === 0 &&
-      notJoinedCount === 0 &&
-      pendingCount === 0;
-
-    // In a short month (e.g. Feb 28 days), credit the difference to 30 days
+    // Payable days and attendance deductions come from the payroll formula
+    // (fixedThirtyDaySalary via calculatePayroll), so this breakdown always
+    // agrees with the payslip. One unpaid day costs one 30th in any month.
     const shortMonthCredit =
-      fullyCovered && totalCalendarDays < SALARY_BASIS_DAYS ? Math.max(0, SALARY_BASIS_DAYS - creditedDays) : 0;
-    const standardPayableDays = Math.min(SALARY_BASIS_DAYS, creditedDays + shortMonthCredit);
+      notJoinedCount === 0 && totalCalendarDays < SALARY_BASIS_DAYS ? SALARY_BASIS_DAYS - totalCalendarDays : 0;
+    const standardPayableDays = calc.standardPayableDays ?? SALARY_BASIS_DAYS;
     const calendarAdjustment = Math.round(shortMonthCredit * dailySalary * 100) / 100;
 
-    // Attributable attendance deductions under fixed 30-day basis
-    const attendanceDeductions = Math.round((SALARY_BASIS_DAYS - standardPayableDays) * dailySalary * 100) / 100;
+    const attendanceDeductions = Math.round((calc.unpaidDeductions || 0) * 100) / 100;
 
-    // Standard earned from dates capped at standardPayableDays * dailySalary
-    const totalEarnedFromDates = Math.min(monthlySalary, Math.round(standardPayableDays * dailySalary * 100) / 100);
+    const totalEarnedFromDates = Math.round(Math.max(0, monthlySalary - attendanceDeductions) * 100) / 100;
 
     // Other monthly components from authoritative payroll service
     const statutoryDeductions = view.statutoryDeductions || (view.pf || 0) + (view.esic || 0) || 0;
@@ -613,7 +606,7 @@ export class DateWiseSalaryService {
     const remainingPaidLeaves = Math.max(0, MONTHLY_PAID_LEAVE_LIMIT - paidLeavesUsed);
     const unpaidAbsences = Math.max(0, SALARY_BASIS_DAYS - standardPayableDays);
     const unpaidDeductions = attendanceDeductions;
-    const baseSalary = Math.round(standardPayableDays * dailySalary * 100) / 100;
+    const baseSalary = totalEarnedFromDates;
     const isFinalized = lockedPayslip(storedPayslip?.status);
     const statusLabel = isFinalized ? 'Finalized Payroll' : 'Estimated Salary (Live Attendance)';
     const minAttendanceRequirement = 24;

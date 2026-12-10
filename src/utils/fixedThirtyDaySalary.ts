@@ -74,6 +74,8 @@ export function fixedThirtyDaySalary(
         };
 
   const money = (value: number) => Math.round(value * 100) / 100;
+  // Display rate only. Amounts below are computed from the unrounded rate and
+  // rounded once, so full attendance pays exactly the monthly salary.
   const dailySalary = money(monthlySalary / SALARY_BASIS_DAYS);
 
   // Paid leave capped at 4 days per month
@@ -82,34 +84,28 @@ export function fixedThirtyDaySalary(
   const excessPaidLeaves = Math.max(0, (c.paidLeaveDays || 0) - paidLeavesUsed);
   const unpaidLeaveDays = (c.unpaidLeaveDays || 0) + excessPaidLeaves;
 
-  // Credited days from attendance, paid leaves, and paid calendar non-working days
-  const creditedDays =
-    (c.presentDays || 0) +
+  // Salary is on a fixed 30-day basis whatever the month length. The month's
+  // employed share is scaled to 30 days (a full month is always 30), and each
+  // unpaid day costs exactly one 30th. This keeps one absence worth one day in
+  // 28-, 29-, 30- and 31-day months alike. Days not yet reached in an open
+  // month (remainingWorkingDays) are not paid yet.
+  const totalCalendarDays = c.totalCalendarDays || SALARY_BASIS_DAYS;
+  const daysBeforeJoining = Math.min(totalCalendarDays, Math.max(0, c.daysBeforeJoining || 0));
+  const employedDays = SALARY_BASIS_DAYS * (totalCalendarDays - daysBeforeJoining) / totalCalendarDays;
+  const unpaidDays =
+    (c.absentDays || 0) +
     (c.halfDays || 0) * 0.5 +
-    paidLeavesUsed +
-    (c.holidayCount || 0) +
-    (c.weeklyOffCount || 0) +
-    (c.holidayWorkedCount || 0) +
-    (c.weeklyOffWorkedCount || 0);
+    unpaidLeaveDays +
+    (c.remainingWorkingDays || 0);
 
-  const fullyCovered =
-    (c.absentDays || 0) === 0 &&
-    (c.halfDays || 0) === 0 &&
-    unpaidLeaveDays === 0 &&
-    (c.daysBeforeJoining || 0) === 0 &&
-    (c.remainingWorkingDays || 0) === 0;
+  const standardPayableDays = Math.max(0, Math.round((employedDays - unpaidDays) * 100) / 100);
+  const unpaidAbsences = Math.round((SALARY_BASIS_DAYS - standardPayableDays) * 100) / 100;
+  const shortMonthCredit = daysBeforeJoining === 0 && totalCalendarDays < SALARY_BASIS_DAYS
+    ? SALARY_BASIS_DAYS - totalCalendarDays
+    : 0;
 
-  // In short months (e.g. Feb 28 days), credit the 2 days if fully covered without unexcused absences
-  const shortMonthCredit =
-    fullyCovered && (c.totalCalendarDays || 30) < SALARY_BASIS_DAYS
-      ? Math.max(0, SALARY_BASIS_DAYS - creditedDays)
-      : 0;
-
-  const standardPayableDays = Math.min(SALARY_BASIS_DAYS, creditedDays + shortMonthCredit);
-  const unpaidAbsences = Math.max(0, SALARY_BASIS_DAYS - standardPayableDays);
-
-  const unpaidDeduction = money(unpaidAbsences * dailySalary);
-  const baseSalary = money(standardPayableDays * dailySalary);
+  const baseSalary = money(monthlySalary * standardPayableDays / SALARY_BASIS_DAYS);
+  const unpaidDeduction = money(monthlySalary - baseSalary);
 
   // Extra Attendance Pay Calculation (only if configured and approved rule)
   let cumulative = 0;

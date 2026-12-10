@@ -349,6 +349,8 @@ export const generatePayslipPDF = async (
       earnings: view.earnings,
       extraHolidayPayout: view.extraHolidayPayout,
       extraWeeklyOffPayout: view.extraWeeklyOffPayout,
+      extraAttendancePayout: view.extraAttendancePayout,
+      overtimeAmount: view.overtimeAmount,
       deductionsObj: view.deductionsObj,
       absentDays: view.absentDays,
       halfDays: view.halfDays,

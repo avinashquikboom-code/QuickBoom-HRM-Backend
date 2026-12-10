@@ -46,6 +46,8 @@ export interface GenerateSalarySlipPdfInput {
   };
   extraHolidayPayout?: number | null;
   extraWeeklyOffPayout?: number | null;
+  extraAttendancePayout?: number | null;
+  overtimeAmount?: number | null;
   deductionsObj: {
     advanceDeduction?: number | null;
     pf?: number | null;
@@ -137,6 +139,8 @@ export function buildSalarySlipDocDefinition(input: GenerateSalarySlipPdfInput):
     travelMedicalAllowance: input.earnings.travelMedicalAllowance,
     extraHolidayPayout: input.extraHolidayPayout,
     extraWeeklyOffPayout: input.extraWeeklyOffPayout,
+    extraAttendancePayout: input.extraAttendancePayout,
+    overtimeAmount: input.overtimeAmount,
   });
   const earningLines = [...earningBreakdown.lines];
   const grossEarnings = money(earningBreakdown.displayedGrossEarnings);

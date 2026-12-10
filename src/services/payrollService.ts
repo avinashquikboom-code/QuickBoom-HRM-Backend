@@ -350,6 +350,7 @@ class PayrollService {
         baseGrossEarnings: monthlySalary,
         holidayWeeklyOffPay: extraHolidayPayout + extraWeeklyOffPayout,
         extraAttendancePay: basis.extraAttendancePayout,
+        overtime,
         totalDeductions,
         reimbursements: approvedExpenses,
         commissionEarned,
@@ -554,6 +555,15 @@ class PayrollService {
    */
   async autoGenerateMonthlyPayroll(month: number, year: number): Promise<{ processed: number; skipped: number; totalAmount: number }> {
     try {
+      // Bulk generation only for a month that has ended (IST). Generating an
+      // open month stores partial attendance as if it were the whole month.
+      const nowIst = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+      const currentPeriod = nowIst.getUTCFullYear() * 12 + nowIst.getUTCMonth();
+      if (year * 12 + (month - 1) >= currentPeriod) {
+        console.log(`ℹ️ [AutoPayroll] ${month}/${year} has not ended yet. Skipping bulk generation.`);
+        return { processed: 0, skipped: 0, totalAmount: 0 };
+      }
+
       const activeEmployees = await prisma.employee.findMany({
         where: { status: { in: ['ACTIVE', 'active'] } }
       });
@@ -574,10 +584,9 @@ class PayrollService {
           }
         });
 
-        const isPaid = existingPayslip && String(existingPayslip.status).toUpperCase() === 'PAID';
-        if (isPaid) {
+        if (existingPayslip && lockedPayslip(existingPayslip.status)) {
           skipped++;
-          console.log(`ℹ️ [AutoPayroll] Payslip for employee #${emp.id} (${emp.employeeCode}) for ${month}/${year} is already PAID. Skipping.`);
+          console.log(`ℹ️ [AutoPayroll] Payslip for employee #${emp.id} (${emp.employeeCode}) for ${month}/${year} is already ${existingPayslip.status}. Skipping.`);
           continue;
         }
 
@@ -1404,7 +1413,9 @@ class PayrollService {
       }
 
       const previousRkd = existingSlip ? await getRkdPayrollEarnings(calculation.employeeId, calculation.month, calculation.year, tx, existingSlip.id) : null;
-      const preservedStatus = status || existingSlip?.status || 'Approved';
+      // New payslips are drafts until HR approves them. Approved counts as
+      // final (lockedPayslip), so defaulting to it froze partial-month slips.
+      const preservedStatus = status || existingSlip?.status || 'Pending Approval';
 
       const saved = await tx.payslip.upsert({
         where: {
@@ -1605,6 +1616,7 @@ class PayrollService {
       baseGrossEarnings: calc.fixedGrossSalary || calc.monthlySalary || calc.grossEarnings || calc.grossSalary,
       holidayWeeklyOffPay: extraHolidayPayout + extraWeeklyOffPayout,
       extraAttendancePay: calc.extraAttendancePayout || 0,
+      overtime: calc.overtime || 0,
       totalDeductions,
       reimbursements: expenseReimbursement,
       commissionEarned,
@@ -1774,6 +1786,8 @@ class PayrollService {
       workingDays: calc.workingDays,
       totalCalendarDays: calc.totalCalendarDays,
       overtimeHours: calc.overtimeHours,
+      overtimeAmount: calc.overtime || 0,
+      overtimeRate: calc.overtimeRate || 0,
       attendanceSummary: calc.attendanceSummary ?? null,
       expenseCategories,
       earnings,
@@ -1899,6 +1913,8 @@ class PayrollService {
     const settlement = computePayrollSettlement({
       baseGrossEarnings: grossSalary,
       holidayWeeklyOffPay: extraHolidayPayout + extraWeeklyOffPayout,
+      extraAttendancePay: ps.extraAttendancePayout || 0,
+      overtime: ps.overtimeAmount || 0,
       totalDeductions: cleanDeductions,
       reimbursements: expenseReimbursement,
       commissionEarned,
