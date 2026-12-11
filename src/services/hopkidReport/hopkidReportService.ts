@@ -54,11 +54,6 @@ export interface ReportColumnConfig {
   amountField?: string;
   /** Row column -> HopKid `totals` key, where HopKid names them differently. */
   totalsKeyMap?: Record<string, string>;
-  /**
-   * Row fields HopKid's `totals` leave out. The backend sums them over the full
-   * filtered result set (not just the page shown) and adds them to `totals`.
-   */
-  sumFromRows?: string[];
 }
 
 // Verified against live HopKid responses (Reports/SalesandItemReport & co.):
@@ -71,11 +66,9 @@ const SALES_ITEM_COLUMNS: ReportColumnConfig = {
   totalsKeyMap: { taxableAmount: 'taxable' },
 };
 
-// Item-register rows carry `commission`, which HopKid's totals do not include.
-const SALES_ITEM_COLUMNS_WITH_COMMISSION: ReportColumnConfig = {
-  ...SALES_ITEM_COLUMNS,
-  sumFromRows: ['commission'],
-};
+// Row fields that HopKid's `totals` leave out. Any report whose rows carry one of
+// these gets it summed over the full filtered result set (see sumFromFullResult).
+const ROW_SUM_FIELDS = ['commission'];
 
 export interface ReportRequestPayload {
   fromDate?: string;
@@ -120,7 +113,7 @@ export const REPORT_DEFINITIONS: Record<string, ReportDefinition> = {
     payloadType: 'standard',
     supportedFilters: { dateRange: true, branch: true, search: true, pagination: true, export: true },
     description: 'Detailed item-level sales register with invoices, items, and tax breakdowns.',
-    reportColumns: SALES_ITEM_COLUMNS_WITH_COMMISSION,
+    reportColumns: SALES_ITEM_COLUMNS,
   },
   'sales/brand-wise': {
     key: 'sales/brand-wise',
@@ -577,19 +570,17 @@ export class HopKidReportService {
       return result;
     }
 
-    if (!isExport && def.reportColumns?.sumFromRows?.length) {
-      const [response, fullSums] = await Promise.all([
-        hopkidApiClient.post(def.endpoint, body),
-        this.sumFromFullResult(def, body),
-      ]);
-      const result = this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
-      // HopKid's own totals win if they ever include these fields.
-      if (fullSums) result.data.totals = { ...fullSums, ...(result.data.totals ?? {}) };
-      return result;
-    }
-
     const response = await hopkidApiClient.post(def.endpoint, body);
-    return this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
+    const result = this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
+
+    // A paged response carries one page of rows, so row fields HopKid does not total
+    // are summed over the full filtered set. HopKid's own totals win if they have them.
+    const sumFields = isExport ? [] : this.rowSumFields(result.data.items);
+    if (sumFields.length > 0) {
+      const fullSums = await this.sumFromFullResult(def, body, sumFields);
+      if (fullSums) result.data.totals = { ...fullSums, ...(result.data.totals ?? {}) };
+    }
+    return result;
   }
 
   /**
@@ -599,16 +590,14 @@ export class HopKidReportService {
    */
   private async sumFromFullResult(
     def: ReportDefinition,
-    body: Record<string, any>
+    body: Record<string, any>,
+    fields: string[]
   ): Promise<Record<string, number> | null> {
-    const fields = def.reportColumns?.sumFromRows ?? [];
-    if (fields.length === 0) return null;
-
     const filters: Record<string, any> = { ...body };
     delete filters.pageNumber;
     delete filters.pageSize;
     delete filters.isExport;
-    const cacheKey = `${def.key}:${JSON.stringify(filters)}`;
+    const cacheKey = `${def.key}:${fields.join(',')}:${JSON.stringify(filters)}`;
 
     const cached = fullSumCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) return cached.totals;
@@ -625,16 +614,7 @@ export class HopKidReportService {
         console.warn(`[HopKidReportService] '${def.key}' hit the ${FULL_RESULT_PAGE_SIZE}-row cap; its sums may be incomplete.`);
       }
 
-      const round2 = (n: number) => Math.round(n * 100) / 100;
-      const totals: Record<string, number> = {};
-      for (const field of fields) {
-        totals[field] = round2(
-          items.reduce((acc: number, row: any) => {
-            const n = Number(row?.[field]);
-            return Number.isFinite(n) ? acc + n : acc;
-          }, 0)
-        );
-      }
+      const totals = this.rowSums(items, fields);
 
       if (fullSumCache.size >= FULL_SUM_CACHE_MAX) {
         const oldest = fullSumCache.keys().next().value;
@@ -663,6 +643,28 @@ export class HopKidReportService {
     const totals: Record<string, number> = { recordCount: items.length };
     if (cols.quantityField) totals[cols.quantityField] = sum(cols.quantityField);
     if (cols.amountField) totals[cols.amountField] = sum(cols.amountField);
+    return { ...totals, ...this.rowSums(items, this.rowSumFields(items)) };
+  }
+
+  /** Row fields from ROW_SUM_FIELDS that these rows actually carry. */
+  private rowSumFields(items: any[]): string[] {
+    return ROW_SUM_FIELDS.filter(field =>
+      items.some(row => row !== null && typeof row === 'object' && field in row)
+    );
+  }
+
+  /** Sums of the given row fields over `items`, rounded to two decimals. */
+  private rowSums(items: any[], fields: string[]): Record<string, number> {
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const totals: Record<string, number> = {};
+    for (const field of fields) {
+      totals[field] = round2(
+        items.reduce((acc: number, row: any) => {
+          const n = Number(row?.[field]);
+          return Number.isFinite(n) ? acc + n : acc;
+        }, 0)
+      );
+    }
     return totals;
   }
 
