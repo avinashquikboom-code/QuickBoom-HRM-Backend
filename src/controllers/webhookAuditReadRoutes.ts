@@ -32,7 +32,14 @@ function filters(req: Request) {
 function events(req: Request) {
   const f = filters(req);
   const search = String(req.query.search ?? '').trim();
-  return Prisma.sql`WITH deliveries AS (
+  // hopkid_store is built once. A per-row subquery against HopkidWebhookLog.rawPayload
+  // forced a full table scan for every WebhookLog row (~15s on 10k events).
+  return Prisma.sql`WITH hopkid_store AS (
+    SELECT DISTINCT ON (h."rawPayload") h."rawPayload", h."storeId"
+    FROM "HopkidWebhookLog" h
+    WHERE h."storeId" IS NOT NULL
+    ORDER BY h."rawPayload", h."createdAt"
+  ), deliveries AS (
     SELECT w.id,w."eventType",w.status,w.payload,w."billId",w.amount,w."errorMessage",w."createdAt",w."processedAt",
       COALESCE(w."employeeId", (SELECT c."employeeId" FROM "CommissionTransaction" c WHERE c."billId" = w."billId" OR c."invoiceNumber" = w."billId" LIMIT 1), e.id) AS "employeeId",
       COALESCE(NULLIF(concat_ws(' ',e."firstName",e."lastName"), ''), (SELECT concat_ws(' ', ce."firstName", ce."lastName") FROM "CommissionTransaction" c JOIN "Employee" ce ON ce.id=c."employeeId" WHERE c."billId" = w."billId" OR c."invoiceNumber" = w."billId" LIMIT 1)) AS "employeeName",
@@ -41,7 +48,8 @@ function events(req: Request) {
       'WEBHOOK' AS source
     FROM "WebhookLog" w 
     LEFT JOIN "Employee" e ON e.id=w."employeeId" 
-    LEFT JOIN "Store" s ON s.id=COALESCE((SELECT h."storeId" FROM "HopkidWebhookLog" h WHERE h."rawPayload"=w.payload AND h."storeId" IS NOT NULL ORDER BY h."createdAt" LIMIT 1),e."storeId")
+    LEFT JOIN hopkid_store hs ON hs."rawPayload"=w.payload
+    LEFT JOIN "Store" s ON s.id=COALESCE(hs."storeId",e."storeId")
     UNION ALL
     SELECT 'hopkid-'||h.id,NULL,
       CASE i.status WHEN 'PROCESSED' THEN 'SUCCESS' WHEN 'EXCEPTION' THEN 'FAILED' WHEN 'IGNORED' THEN 'IGNORED' ELSE 'RECEIVED' END,
