@@ -182,6 +182,7 @@ router.get('/stores', roleMiddleware(storeManagerAllowedRoles), fetchStores);
 router.get('/stores/:id', roleMiddleware(storeManagerAllowedRoles), fetchStoreById);
 router.post('/stores', roleMiddleware(adminOnlyRoles), createStore);
 router.put('/stores/:id', roleMiddleware(adminOnlyRoles), updateStore);
+router.patch('/stores/:id/status', roleMiddleware(adminOnlyRoles), updateStore);
 router.delete('/stores/:id', roleMiddleware(adminOnlyRoles), deleteStore);
 router.post('/stores/:id/pos-credentials', requireStorePOSAdmin, setStorePOSCredentials);
 router.put('/stores/:id/pos-credentials', requireStorePOSAdmin, setStorePOSCredentials);

@@ -6,32 +6,108 @@ import { syncStoresAndOffices } from '../utils/employeeSync';
 import { defaultPOSCredential, manageStorePOSCredential } from '../pos/storeCredentials';
 import { POSError } from '../pos/validation';
 
+async function getScopedStoreId(req: AuthenticatedRequest): Promise<number | null | undefined> {
+  const role = String(req.user?.role || '').toUpperCase().replace(/_/g, '');
+  if (role !== 'STOREMANAGER') {
+    return undefined;
+  }
+  const employee = await prisma.employee.findFirst({
+    where: { userId: req.user?.id },
+    select: { storeId: true },
+  });
+  return employee?.storeId ?? null;
+}
+
 export const fetchStores = async (
   req: AuthenticatedRequest,
   res: Response
 ): Promise<void> => {
   try {
-    const stores = await prisma.store.findMany({
-      include: {
-        posCredential: {
-          select: {
-            posEnabled: true,
-            lastLoginAt: true,
-            updatedAt: true,
+    const scopedStoreId = await getScopedStoreId(req);
+    if (scopedStoreId === null) {
+      res.json({
+        success: true,
+        data: [],
+        total: 0,
+        totalAll: 0,
+        activeCount: 0,
+        inactiveCount: 0,
+        page: 1,
+        limit: 0,
+        totalPages: 0,
+      });
+      return;
+    }
+
+    const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
+    const statusRaw = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
+    const isActiveQuery = typeof req.query.isActive === 'string' ? req.query.isActive.trim().toLowerCase() : '';
+
+    const pageParam = req.query.page !== undefined ? parseInt(String(req.query.page), 10) : NaN;
+    const limitParam = req.query.limit !== undefined ? parseInt(String(req.query.limit), 10) : NaN;
+    const hasPagination = !isNaN(pageParam) || !isNaN(limitParam);
+    const pageNum = hasPagination ? Math.max(1, isNaN(pageParam) ? 1 : pageParam) : undefined;
+    const limitNum = hasPagination ? Math.min(500, Math.max(1, isNaN(limitParam) ? 25 : limitParam)) : undefined;
+    const skip = pageNum !== undefined && limitNum !== undefined ? (pageNum - 1) * limitNum : undefined;
+
+    const baseWhere: any = {};
+    if (scopedStoreId !== undefined) {
+      baseWhere.id = scopedStoreId;
+    }
+
+    const where: any = { ...baseWhere };
+    if (search) {
+      where.OR = [
+        { name: { contains: search, mode: 'insensitive' } },
+        { code: { contains: search, mode: 'insensitive' } },
+        { address: { contains: search, mode: 'insensitive' } },
+        { pincode: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+
+    if (statusRaw === 'ACTIVE' || isActiveQuery === 'true') {
+      where.isActive = true;
+    } else if (statusRaw === 'INACTIVE' || isActiveQuery === 'false') {
+      where.isActive = false;
+    }
+
+    const [total, totalAll, activeCount, inactiveCount, stores] = await Promise.all([
+      prisma.store.count({ where }),
+      prisma.store.count({ where: baseWhere }),
+      prisma.store.count({ where: { ...baseWhere, isActive: true } }),
+      prisma.store.count({ where: { ...baseWhere, isActive: false } }),
+      prisma.store.findMany({
+        where,
+        include: {
+          posCredential: {
+            select: {
+              posEnabled: true,
+              lastLoginAt: true,
+              updatedAt: true,
+            },
+          },
+          _count: {
+            select: {
+              employees: true,
+            },
           },
         },
-        _count: {
-          select: {
-            employees: true,
-          },
-        },
-      },
-      orderBy: { name: 'asc' },
-    });
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        ...(skip !== undefined ? { skip } : {}),
+        ...(limitNum !== undefined ? { take: limitNum } : {}),
+      }),
+    ]);
 
     res.json({
       success: true,
       data: stores,
+      total,
+      totalAll,
+      activeCount,
+      inactiveCount,
+      page: pageNum ?? 1,
+      limit: limitNum ?? total,
+      totalPages: limitNum ? Math.max(1, Math.ceil(total / limitNum)) : 1,
     });
   } catch (error) {
     console.error('Fetch stores error:', error);
@@ -52,9 +128,27 @@ export const fetchStoreById = async (
       return;
     }
 
+    const scopedStoreId = await getScopedStoreId(req);
+    if (scopedStoreId === null || (scopedStoreId !== undefined && scopedStoreId !== storeId)) {
+      res.status(403).json({ success: false, message: 'Forbidden. You do not have permissions to view this store.' });
+      return;
+    }
+
     const store = await prisma.store.findUnique({
       where: { id: storeId },
       include: {
+        posCredential: {
+          select: {
+            posEnabled: true,
+            lastLoginAt: true,
+            updatedAt: true,
+          },
+        },
+        _count: {
+          select: {
+            employees: true,
+          },
+        },
         employees: {
           where: { status: 'active' },
           select: {
@@ -144,24 +238,31 @@ export const updateStore = async (
       return;
     }
 
-    if (!name || name.trim() === '') {
-      res.status(400).json({ success: false, message: 'Store name is required.' });
+    if (name !== undefined && (!name || String(name).trim() === '')) {
+      res.status(400).json({ success: false, message: 'Store name cannot be empty.' });
       return;
+    }
+
+    const updateData: any = {};
+    if (name !== undefined) updateData.name = String(name).trim();
+    if (code !== undefined) updateData.code = code ? String(code).trim() : null;
+    if (address !== undefined) updateData.address = address ? String(address).trim() : null;
+    if (country !== undefined) updateData.country = country ? String(country).trim() : 'India';
+    if (pincode !== undefined) updateData.pincode = pincode ? String(pincode).trim() : null;
+    if (isActive !== undefined) updateData.isActive = Boolean(isActive);
+    if (maxPunchRadiusMeters !== undefined && maxPunchRadiusMeters !== null && maxPunchRadiusMeters !== '') {
+      updateData.maxPunchRadiusMeters = parseFloat(maxPunchRadiusMeters as string);
+    }
+    if (latitude !== undefined) {
+      updateData.latitude = latitude !== null && latitude !== '' ? parseFloat(latitude as string) : null;
+    }
+    if (longitude !== undefined) {
+      updateData.longitude = longitude !== null && longitude !== '' ? parseFloat(longitude as string) : null;
     }
 
     const store = await prisma.store.update({
       where: { id: storeId },
-      data: {
-        name: name.trim(),
-        code: code?.trim() || null,
-        address: address?.trim() || null,
-        country: country?.trim() || 'India',
-        pincode: pincode?.trim() || null,
-        isActive: isActive !== undefined ? isActive : true,
-        maxPunchRadiusMeters: maxPunchRadiusMeters !== undefined && maxPunchRadiusMeters !== null && maxPunchRadiusMeters !== '' ? parseFloat(maxPunchRadiusMeters as string) : undefined,
-        latitude: latitude !== undefined ? (latitude !== null && latitude !== '' ? parseFloat(latitude as string) : null) : undefined,
-        longitude: longitude !== undefined ? (longitude !== null && longitude !== '' ? parseFloat(longitude as string) : null) : undefined,
-      },
+      data: updateData,
     });
 
     await syncStoresAndOffices().catch(err => console.error('Failed to sync offices on updateStore:', err));
