@@ -2,6 +2,7 @@ import { defaultPOSCredential } from '../pos/storeCredentials';
 import { prisma } from './db';
 import { getIntegrationSettings } from './configService';
 import userSessionService from '../services/userSessionService';
+import { recordStoreChange } from './storeAssignment';
 
 let lastSyncTime = 0;
 const SYNC_COOLDOWN = 10 * 1000; // 10 seconds cooldown to prevent spamming the external API
@@ -262,7 +263,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
         }
       } else {
         // Create new HopKid employee
-        await prisma.employee.create({
+        const created = await prisma.employee.create({
           data: {
             employeeID,
             employeeCode: String(emp.employeeCode).trim(),
@@ -278,6 +279,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
             source: 'HOPKID',
           },
         });
+        await recordStoreChange(created.id, null, created.storeId, { changeSource: 'BACKGROUND_JOB', reason: 'Seeded from HopKid on first sync' });
       }
       syncCount++;
     }

@@ -4,6 +4,7 @@ import { CommissionService } from '../services/commissionService';
 import { createWebhookLog } from '../utils/commissionHelper';
 import { logActivity } from '../utils/activityLogger';
 import { checkWebhookIdempotency } from '../utils/webhookIdempotency';
+import { recordStoreChange } from '../utils/storeAssignment';
 
 const router = Router();
 
@@ -290,6 +291,8 @@ export async function processEmployeeCreated(payload: any): Promise<void> {
         source: 'HOPKID'
       }
     });
+
+    await recordStoreChange(newEmployee.id, null, newEmployee.storeId, { changeSource: 'WEBHOOK', reason: 'Seeded from HopKid on employee creation' });
 
     console.info('[Employee Webhook] Employee persisted', { eventType: 'EMPLOYEE_CREATED', storeMapped: newEmployee.storeId !== null });
 

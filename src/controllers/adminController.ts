@@ -15,6 +15,7 @@ import leaveBalanceService from '../services/leaveBalanceService';
 import { cancelLeaveRequest } from '../services/leaveCancellationService';
 import userSessionService from '../services/userSessionService';
 import { logActivity } from '../utils/activityLogger';
+import { findStoreIdForOffice, parseStoreIdInput, recordStoreChange, updateEmployeeWithStoreAudit } from '../utils/storeAssignment';
 import {
   isProtectedEmail,
   isProtectedUser,
@@ -817,11 +818,22 @@ export const updateEmployee = async (
     if (ifscCode !== undefined) updateData.ifscCode = ifscCode || null;
     if (accountType !== undefined) updateData.accountType = accountType || 'Savings';
     if (branchName !== undefined) updateData.branchName = branchName || null;
-    if (storeId !== undefined) {
-      const parsedStoreId = storeId ? parseInt(storeId) : null;
+    // Missing storeId preserves the assignment; null/'' is an explicit unassign.
+    let requestedStoreId = parseStoreIdInput(storeId);
+    if (requestedStoreId === 'invalid') {
+      res.status(400).json({ success: false, message: 'Invalid store ID.' });
+      return;
+    }
+    // An office change made without a storeId moves the employee to that office's store.
+    if (requestedStoreId === undefined && updateData.officeId && updateData.officeId !== employee.officeId) {
+      requestedStoreId = (await findStoreIdForOffice(updateData.officeId)) ?? undefined;
+    }
+    if (requestedStoreId !== undefined) {
+      const parsedStoreId = requestedStoreId;
       if (parsedStoreId) {
         const storeObj = await prisma.store.findUnique({ where: { id: parsedStoreId } });
-        if (!storeObj || !storeObj.isActive) {
+        // Re-saving the current store stays allowed even if it was deactivated since.
+        if (!storeObj || (!storeObj.isActive && parsedStoreId !== employee.storeId)) {
           res.status(400).json({
             success: false,
             message: 'The selected store location is inactive or does not exist. Please assign an active store.',
@@ -860,7 +872,7 @@ export const updateEmployee = async (
           });
         }
         updateData.officeId = officeObj.id;
-      } else {
+      } else if (employee.storeId !== null) {
         updateData.storeId = null;
         updateData.officeId = null;
       }
@@ -893,15 +905,16 @@ export const updateEmployee = async (
       }
     }
 
-    const updatedEmployee = await prisma.employee.update({
+    const updatedEmployee = await updateEmployeeWithStoreAudit({
       where: { id: employeeId },
       data: updateData,
       include: {
         user: true,
         office: true,
+        store: { select: { id: true, name: true } },
         department: true,
       },
-    });
+    }, { changeSource: 'ADMIN', actor: req.user, reason: 'Admin employee update' });
 
     if (status !== undefined && updatedEmployee.userId) {
       const isStatusActive = status.toLowerCase() === 'active';
@@ -1611,7 +1624,7 @@ export const createEmployee = async (
         data: { employeeID: guid }
       });
 
-      newEmployee = await prisma.employee.update({
+      newEmployee = await updateEmployeeWithStoreAudit({
         where: { id: employeeRecord.id },
         data: {
           userId: user.id,
@@ -1644,7 +1657,7 @@ export const createEmployee = async (
           user: true,
           department: true,
         },
-      });
+      }, { changeSource: 'ADMIN', actor: req.user, reason: 'Employee linked to user account' });
     } else {
       const employeeCode = await generateEmployeeCode(user.role);
       const { randomUUID } = require('crypto');
@@ -1690,6 +1703,7 @@ export const createEmployee = async (
           department: true,
         },
       });
+      await recordStoreChange(newEmployee.id, null, newEmployee.storeId, { changeSource: 'ADMIN', actor: req.user, reason: 'Employee created' });
     }
 
     // Create leave balance for the new employee
@@ -1989,15 +2003,18 @@ export const createAndAssignEmployee = async (
       });
     } else {
       console.log('[createAndAssignEmployee] Updating existing employee:', user.employee.id);
-      // Update existing employee's office and department assignment
-      resultEmployee = await prisma.employee.update({
+      // Update existing employee's office and department assignment. Offices mirror
+      // stores, so the store must move too or the hourly office mirror undoes this.
+      const officeStoreId = offIdInt ? await findStoreIdForOffice(offIdInt) : null;
+      resultEmployee = await updateEmployeeWithStoreAudit({
         where: { id: user.employee.id },
         data: { 
-          officeId: offIdInt,
-          departmentId: deptIdInt,
+          ...(offIdInt && { officeId: offIdInt }),
+          ...(officeStoreId && { storeId: officeStoreId }),
+          ...(deptIdInt && { departmentId: deptIdInt }),
         },
         include: { office: true, user: true, department: true },
-      });
+      }, { changeSource: 'ADMIN', actor: req.user, reason: 'User assigned to office' });
     }
 
     res.json({
@@ -2605,7 +2622,11 @@ export const assignEmployeeToOffice = async (
   }
 
   const isDepartmentOnlyUpdate = officeId === undefined && departmentId !== undefined;
-  // officeId is optional (representing unassignment if not provided)
+  // Unassignment must be explicit: a request without officeId is rejected.
+  if (officeId === undefined && !isDepartmentOnlyUpdate) {
+    res.status(400).json({ success: false, message: 'officeId is required. Send null to unassign.' });
+    return;
+  }
   const offIdInt = officeId ? parseInt(officeId, 10) : null;
 
   try {
@@ -2631,28 +2652,20 @@ export const assignEmployeeToOffice = async (
         return;
       }
       updateData.officeId = offIdInt;
-      const matchingStore = await prisma.store.findFirst({
-        where: {
-          OR: [
-            ...(office.code ? [{ code: office.code }] : []),
-            { name: { equals: office.name, mode: 'insensitive' } },
-          ],
-        },
-        select: { id: true },
-      });
-      if (matchingStore) {
-        updateData.storeId = matchingStore.id;
+      const matchingStoreId = await findStoreIdForOffice(offIdInt);
+      if (matchingStoreId) {
+        updateData.storeId = matchingStoreId;
       }
     } else {
       updateData.officeId = null;
       updateData.storeId = null;
     }
 
-    const updatedEmployee = await prisma.employee.update({
+    const updatedEmployee = await updateEmployeeWithStoreAudit({
       where: { id: empIdInt },
       data: updateData,
       include: { office: true, store: { select: { id: true, name: true } } },
-    });
+    }, { changeSource: 'ADMIN', actor: req.user, reason: offIdInt ? 'Store/office assignment' : 'Explicit unassignment' });
 
     res.json({
       success: true,

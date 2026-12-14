@@ -5,6 +5,7 @@ import { Role } from '@prisma/client';
 import { AuthenticatedRequest } from '../../middlewares/authMiddleware';
 import { prisma } from '../../utils/db';
 import { syncHopkidEmployees } from '../../utils/employeeSync';
+import { findStoreIdForOffice, parseStoreIdInput, recordStoreChange, updateEmployeeWithStoreAudit } from '../../utils/storeAssignment';
 import { getWebSocketInstance } from '../../utils/websocketSingleton';
 import { notifyEmployee } from '../../utils/hrNotificationHelper';
 import { firebaseNotificationService } from '../../services/firebaseNotificationService';
@@ -1801,6 +1802,7 @@ export const createHREmployee = async (
         },
       },
     });
+    await recordStoreChange(newEmployee.id, null, newEmployee.storeId, { changeSource: 'API', actor: req.user, reason: 'Employee created' });
 
     // Create profile for the employee with new fields
     await prisma.profile.create({
@@ -2045,11 +2047,31 @@ export const updateHREmployee = async (
   try {
     const employeeId = parseInt(id as string, 10);
 
-    const parsedStoreId = storeId !== undefined ? (storeId ? parseInt(storeId, 10) : null) : undefined;
+    const current = await prisma.employee.findUnique({
+      where: { id: employeeId },
+      select: { storeId: true, officeId: true },
+    });
+    if (!current) {
+      res.status(404).json({ success: false, message: 'Employee not found.' });
+      return;
+    }
+
+    // Missing storeId preserves the assignment; null/'' is an explicit unassign.
+    let parsedStoreId = parseStoreIdInput(storeId);
+    if (parsedStoreId === 'invalid') {
+      res.status(400).json({ success: false, message: 'Invalid store ID.' });
+      return;
+    }
+    // An office change made without a storeId moves the employee to that office's store.
+    if (parsedStoreId === undefined && officeId && Number(officeId) !== current.officeId) {
+      parsedStoreId = (await findStoreIdForOffice(Number(officeId))) ?? undefined;
+    }
     let storeOfficeId: number | null | undefined;
+    if (parsedStoreId === null && current.storeId !== null) storeOfficeId = null;
     if (parsedStoreId) {
       const storeObj = await prisma.store.findUnique({ where: { id: parsedStoreId } });
-      if (!storeObj || !storeObj.isActive) {
+      // Re-saving the current store stays allowed even if it was deactivated since.
+      if (!storeObj || (!storeObj.isActive && parsedStoreId !== current.storeId)) {
         res.status(400).json({
           success: false,
           message: 'The selected store location is inactive or does not exist. Please assign an active store.',
@@ -2160,7 +2182,7 @@ export const updateHREmployee = async (
       commissionPercentage 
     } = req.body;
 
-    const updatedEmployee = await prisma.employee.update({
+    const updatedEmployee = await updateEmployeeWithStoreAudit({
       where: { id: employeeId },
       data: {
         firstName: firstName?.trim(),
@@ -2170,8 +2192,10 @@ export const updateHREmployee = async (
         status,
         workModeId: finalWorkModeId,
         shiftTypeId: finalShiftTypeId,
-        officeId: storeOfficeId !== undefined ? storeOfficeId : (officeId ? parseInt(officeId, 10) : null),
-        departmentId: departmentId ? parseInt(departmentId, 10) : null,
+        ...(storeOfficeId !== undefined
+          ? { officeId: storeOfficeId }
+          : officeId !== undefined && { officeId: officeId ? parseInt(officeId, 10) : null }),
+        ...(departmentId !== undefined && { departmentId: departmentId ? parseInt(departmentId, 10) : null }),
         ...(phone !== undefined && { mobileNumber: phone ? phone.trim() : null }),
         ...(commissionPercentage !== undefined && { commissionPercentage: commissionPercentage ? parseFloat(commissionPercentage) : null }),
         ...(bankName !== undefined && { bankName: bankName || null }),
@@ -2179,7 +2203,7 @@ export const updateHREmployee = async (
         ...(ifscCode !== undefined && { ifscCode: ifscCode || null }),
         ...(accountType !== undefined && { accountType: accountType || 'Savings' }),
         ...(branchName !== undefined && { branchName: branchName || null }),
-        ...(storeId !== undefined && { storeId: storeId ? parseInt(storeId, 10) : null }),
+        ...(parsedStoreId !== undefined && { storeId: parsedStoreId }),
         ...(customPunchRadius !== undefined && { customPunchRadius: customPunchRadius ? parseFloat(customPunchRadius) : null }),
       },
       include: {
@@ -2194,7 +2218,7 @@ export const updateHREmployee = async (
           select: { name: true }
         },
       },
-    });
+    }, { changeSource: 'API', actor: req.user, reason: 'HR employee update' });
 
     // Check protected account deactivation attempt
     const targetEmpEmail = updatedEmployee.user?.email || (updatedEmployee as any).email;
