@@ -170,7 +170,7 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
           store = await prisma.store.findFirst({ where: { name: { equals: String(emp.branchName), mode: 'insensitive' } } });
         }
         if (!store) {
-          console.warn('[syncHopkidEmployees] Branch mapping not found; employee will remain unassigned', { recordIndex: index });
+          console.warn('[syncHopkidEmployees] Branch mapping not found; no store assignment will be applied', { recordIndex: index });
         }
         if (store) localStoreId = store.id;
 
@@ -242,7 +242,10 @@ export async function syncHopkidEmployees(): Promise<HopkidEmployeeSyncResult> {
             ...(typeof emp.designation === 'string' && emp.designation.trim() ? { designation: emp.designation.trim() } : {}),
             status,
             ...(emp.commissionPercentage !== undefined && emp.commissionPercentage !== null && !isNaN(Number(emp.commissionPercentage)) ? { commissionPercentage } : {}),
-            ...(emp.branchName ? { storeId: localStoreId, officeId: localOfficeId } : {}),
+            // HRM owns the store assignment once an employee exists locally.
+            // The provider feed is only used to seed a store at creation time;
+            // it must never add, clear, or replace an existing store/office
+            // assignment (including an explicit removal).
             source: 'HOPKID',
           },
         });

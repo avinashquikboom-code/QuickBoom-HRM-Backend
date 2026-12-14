@@ -829,7 +829,14 @@ export const updateEmployee = async (
           return;
         }
         updateData.storeId = parsedStoreId;
-        let officeObj = await prisma.office.findFirst({ where: { name: storeObj.name } });
+        let officeObj = await prisma.office.findFirst({
+          where: {
+            OR: [
+              ...(storeObj.code ? [{ code: storeObj.code }] : []),
+              { name: { equals: storeObj.name, mode: 'insensitive' } },
+            ],
+          },
+        });
         if (!officeObj) {
           officeObj = await prisma.office.create({
             data: {
@@ -2588,7 +2595,7 @@ export const assignEmployeeToOffice = async (
   res: Response
 ): Promise<void> => {
   const { employeeId } = req.params;
-  const { officeId } = req.body;
+  const { officeId, departmentId } = req.body ?? {};
 
   // Resolve integer DB id — accepts plain integers, GUIDs, or legacy local-* IDs
   const empIdInt = await resolveEmployeeDbId(employeeId as string);
@@ -2597,6 +2604,7 @@ export const assignEmployeeToOffice = async (
     return;
   }
 
+  const isDepartmentOnlyUpdate = officeId === undefined && departmentId !== undefined;
   // officeId is optional (representing unassignment if not provided)
   const offIdInt = officeId ? parseInt(officeId, 10) : null;
 
@@ -2610,7 +2618,10 @@ export const assignEmployeeToOffice = async (
       return;
     }
 
-    if (offIdInt !== null) {
+    const updateData: any = {};
+    if (isDepartmentOnlyUpdate) {
+      updateData.departmentId = departmentId ? parseInt(String(departmentId), 10) : null;
+    } else if (offIdInt !== null) {
       const office = await prisma.office.findUnique({
         where: { id: offIdInt },
       });
@@ -2619,25 +2630,47 @@ export const assignEmployeeToOffice = async (
         res.status(404).json({ success: false, message: 'Specified office not found.' });
         return;
       }
+      updateData.officeId = offIdInt;
+      const matchingStore = await prisma.store.findFirst({
+        where: {
+          OR: [
+            ...(office.code ? [{ code: office.code }] : []),
+            { name: { equals: office.name, mode: 'insensitive' } },
+          ],
+        },
+        select: { id: true },
+      });
+      if (matchingStore) {
+        updateData.storeId = matchingStore.id;
+      }
+    } else {
+      updateData.officeId = null;
+      updateData.storeId = null;
     }
 
     const updatedEmployee = await prisma.employee.update({
       where: { id: empIdInt },
-      data: { officeId: offIdInt },
-      include: { office: true },
+      data: updateData,
+      include: { office: true, store: { select: { id: true, name: true } } },
     });
 
     res.json({
       success: true,
-      message: offIdInt
-        ? 'Employee assigned to office geofence successfully.'
-        : 'Employee unassigned from office geofence successfully.',
+      message: isDepartmentOnlyUpdate
+        ? 'Employee department assignment updated successfully.'
+        : offIdInt
+          ? 'Employee assigned to office geofence successfully.'
+          : 'Employee unassigned from store/office successfully.',
       employee: {
         id: updatedEmployee.id.toString(),
         employeeCode: updatedEmployee.employeeCode,
         firstName: updatedEmployee.firstName,
         lastName: updatedEmployee.lastName,
         officeId: updatedEmployee.officeId?.toString() || null,
+        storeId: updatedEmployee.storeId?.toString() || null,
+        store: updatedEmployee.store
+          ? { id: updatedEmployee.store.id.toString(), name: updatedEmployee.store.name }
+          : null,
         office: updatedEmployee.office
           ? {
               id: updatedEmployee.office.id.toString(),

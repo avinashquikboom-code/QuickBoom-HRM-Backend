@@ -464,9 +464,9 @@ export const fetchHREmployees = async (
         department: emp.department || 'Unassigned',
         office: emp.office || 'Remote',
         store: emp.store || null,
-        storeId: emp.storeId || undefined,
-        officeId: emp.officeId || undefined,
-        departmentId: emp.departmentId || undefined,
+        storeId: emp.storeId ?? null,
+        officeId: emp.officeId ?? null,
+        departmentId: emp.departmentId ?? null,
         email: emp.user?.email || null,
         phone: emp.mobileNumber || emp.user?.profile?.phone || '',
         aadharNumber: emp.user?.profile?.aadharNumber || '',
@@ -1729,6 +1729,41 @@ export const createHREmployee = async (
       data: { employeeID: guid }
     });
 
+    // Resolve store -> office sync when storeId is provided
+    const parsedCreateStoreId = storeId ? parseInt(storeId, 10) : null;
+    let createStoreOfficeId: number | null = officeId ? parseInt(officeId, 10) : null;
+    if (parsedCreateStoreId) {
+      const storeObj = await prisma.store.findUnique({ where: { id: parsedCreateStoreId } });
+      if (!storeObj || !storeObj.isActive) {
+        res.status(400).json({
+          success: false,
+          message: 'The selected store location is inactive or does not exist. Please assign an active store.',
+        });
+        return;
+      }
+      let storeOffice = await prisma.office.findFirst({
+        where: {
+          OR: [
+            ...(storeObj.code ? [{ code: storeObj.code }] : []),
+            { name: { equals: storeObj.name, mode: 'insensitive' } },
+          ],
+        },
+      });
+      if (!storeOffice) {
+        storeOffice = await prisma.office.create({
+          data: {
+            name: storeObj.name,
+            code: storeObj.code,
+            address: storeObj.address || '',
+            latitude: storeObj.latitude || 0.0,
+            longitude: storeObj.longitude || 0.0,
+            maxPunchRadiusMeters: storeObj.maxPunchRadiusMeters || 50.0,
+          },
+        });
+      }
+      createStoreOfficeId = storeOffice.id;
+    }
+
     // Create employee record
     const newEmployee = await prisma.employee.create({
       data: {
@@ -1742,19 +1777,22 @@ export const createHREmployee = async (
         status,
         workModeId: workModeId || 'OFFICE',
         shiftTypeId: shiftTypeId || 'MORNING',
-        officeId: officeId ? parseInt(officeId, 10) : null,
+        officeId: createStoreOfficeId,
         departmentId: departmentId ? parseInt(departmentId, 10) : null,
         bankName: bankName || null,
         accountNumber: accountNumber || null,
         ifscCode: ifscCode || null,
         accountType: accountType || 'Savings',
         branchName: branchName || null,
-        storeId: storeId ? parseInt(storeId, 10) : null,
+        storeId: parsedCreateStoreId,
         customPunchRadius: customPunchRadius ? parseFloat(customPunchRadius) : null,
         source: 'MANUAL',
       },
       include: {
         office: true,
+        store: {
+          select: { id: true, name: true },
+        },
         user: {
           select: { email: true, isActive: true }
         },
@@ -1948,6 +1986,10 @@ export const createHREmployee = async (
         permanentAddress,
         department: newEmployee.department?.name || 'Unassigned',
         office: newEmployee.office?.name || 'Remote',
+        storeId: newEmployee.storeId ?? null,
+        store: newEmployee.store
+          ? { id: newEmployee.store.id, name: newEmployee.store.name }
+          : null,
         createdAt: newEmployee.createdAt,
       },
     });
@@ -2004,6 +2046,7 @@ export const updateHREmployee = async (
     const employeeId = parseInt(id as string, 10);
 
     const parsedStoreId = storeId !== undefined ? (storeId ? parseInt(storeId, 10) : null) : undefined;
+    let storeOfficeId: number | null | undefined;
     if (parsedStoreId) {
       const storeObj = await prisma.store.findUnique({ where: { id: parsedStoreId } });
       if (!storeObj || !storeObj.isActive) {
@@ -2013,6 +2056,40 @@ export const updateHREmployee = async (
         });
         return;
       }
+
+      // Keep the attendance office in sync with the assigned store, matching the
+      // admin employee update flow and syncStoresAndOffices().
+      let storeOffice = await prisma.office.findFirst({
+        where: {
+          OR: [
+            ...(storeObj.code ? [{ code: storeObj.code }] : []),
+            { name: { equals: storeObj.name, mode: 'insensitive' } },
+          ],
+        },
+      });
+      if (!storeOffice) {
+        storeOffice = await prisma.office.create({
+          data: {
+            name: storeObj.name,
+            code: storeObj.code,
+            address: storeObj.address || '',
+            latitude: storeObj.latitude || 0.0,
+            longitude: storeObj.longitude || 0.0,
+            maxPunchRadiusMeters: storeObj.maxPunchRadiusMeters || 50.0,
+          },
+        });
+      } else {
+        await prisma.office.update({
+          where: { id: storeOffice.id },
+          data: {
+            latitude: storeObj.latitude || 0.0,
+            longitude: storeObj.longitude || 0.0,
+            maxPunchRadiusMeters: storeObj.maxPunchRadiusMeters || 50.0,
+            address: storeObj.address || '',
+          },
+        });
+      }
+      storeOfficeId = storeOffice.id;
     }
 
     // Manage Shift & Work Mode Assignment History
@@ -2093,7 +2170,7 @@ export const updateHREmployee = async (
         status,
         workModeId: finalWorkModeId,
         shiftTypeId: finalShiftTypeId,
-        officeId: officeId ? parseInt(officeId, 10) : null,
+        officeId: storeOfficeId !== undefined ? storeOfficeId : (officeId ? parseInt(officeId, 10) : null),
         departmentId: departmentId ? parseInt(departmentId, 10) : null,
         ...(phone !== undefined && { mobileNumber: phone ? phone.trim() : null }),
         ...(commissionPercentage !== undefined && { commissionPercentage: commissionPercentage ? parseFloat(commissionPercentage) : null }),
@@ -2107,6 +2184,9 @@ export const updateHREmployee = async (
       },
       include: {
         office: true,
+        store: {
+          select: { id: true, name: true },
+        },
         user: {
           select: { email: true, isActive: true, role: true }
         },
@@ -2332,6 +2412,10 @@ export const updateHREmployee = async (
         permanentAddress,
         department: updatedEmployee.department?.name || 'Unassigned',
         office: updatedEmployee.office?.name || 'Remote',
+        storeId: updatedEmployee.storeId ?? null,
+        store: updatedEmployee.store
+          ? { id: updatedEmployee.store.id, name: updatedEmployee.store.name }
+          : null,
         updatedAt: updatedEmployee.updatedAt,
       },
     });

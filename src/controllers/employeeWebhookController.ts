@@ -472,12 +472,9 @@ export async function processEmployeeUpdated(payload: any): Promise<void> {
       changes.push('HopKid ID linked');
     }
 
-    const { storeId, officeId } = await resolveStoreAndOffice(employee);
-    if (storeId !== null && storeId !== existingEmployee.storeId) {
-      updateData.storeId = storeId;
-      if (officeId) updateData.officeId = officeId;
-      changes.push('Store/Branch assignment');
-    }
+    // HRM owns the store assignment once an employee exists locally. The
+    // provider webhook is only used to seed a store at creation time; it must
+    // never add, clear, or replace an existing store/office assignment.
 
     const rawJoiningDate = employee.joiningDate || employee.JoiningDate || employee.dateOfJoining || employee.DateOfJoining || employee.dateofJoining || employee.dateofjoining ||
                            employee.joining_date || employee.date_of_joining || employee.joinDate ||

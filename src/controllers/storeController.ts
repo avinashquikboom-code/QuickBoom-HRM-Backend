@@ -5,6 +5,61 @@ import { generateStoreCode } from '../utils/idGenerator';
 import { syncStoresAndOffices } from '../utils/employeeSync';
 import { defaultPOSCredential, manageStorePOSCredential } from '../pos/storeCredentials';
 import { POSError } from '../pos/validation';
+import { hopkidFilterService } from '../services/hopkidReport/hopkidFilterService';
+
+/**
+ * Ensures all branches from HopKid (Branch/GetBranchSelectList) exist as Store
+ * records without creating duplicates, and returns a lowercase-name -> UUID map.
+ */
+async function syncHopkidBranchesToStores(forceRefresh = false): Promise<Map<string, string>> {
+  const nameToUuid = new Map<string, string>();
+  try {
+    const hopkidBranches = await hopkidFilterService.getBranches(forceRefresh);
+    if (!hopkidBranches.length) return nameToUuid;
+
+    const existingStores = await prisma.store.findMany({
+      select: { id: true, name: true },
+    });
+    const existingNames = new Set(existingStores.map((s) => s.name.trim().toLowerCase()));
+
+    let createdAny = false;
+    for (const branch of hopkidBranches) {
+      const normalizedName = branch.name.trim();
+      const key = normalizedName.toLowerCase();
+      nameToUuid.set(key, branch.uuid);
+
+      if (!existingNames.has(key)) {
+        try {
+          await prisma.store.create({
+            data: {
+              name: normalizedName,
+              code: await generateStoreCode(),
+              country: 'India',
+              isActive: true,
+              posCredential: { create: await defaultPOSCredential() },
+            },
+          });
+          existingNames.add(key);
+          createdAny = true;
+        } catch (createErr: any) {
+          if (createErr?.code !== 'P2002') {
+            console.warn(`[syncHopkidBranchesToStores] Could not create store for branch "${normalizedName}":`, createErr?.message || createErr);
+          }
+        }
+      }
+    }
+
+    if (createdAny) {
+      await syncStoresAndOffices().catch((err) =>
+        console.error('Failed to sync offices after HopKid branch sync:', err)
+      );
+      hopkidFilterService.clearCache();
+    }
+  } catch (err: any) {
+    console.warn('[syncHopkidBranchesToStores] HopKid branch sync skipped:', err?.message || err);
+  }
+  return nameToUuid;
+}
 
 async function getScopedStoreId(req: AuthenticatedRequest): Promise<number | null | undefined> {
   const role = String(req.user?.role || '').toUpperCase().replace(/_/g, '');
@@ -38,6 +93,9 @@ export const fetchStores = async (
       });
       return;
     }
+
+    const forceRefresh = req.query.refresh === 'true';
+    const hopkidBranchMap = await syncHopkidBranchesToStores(forceRefresh);
 
     const search = typeof req.query.search === 'string' ? req.query.search.trim() : '';
     const statusRaw = typeof req.query.status === 'string' ? req.query.status.trim().toUpperCase() : '';
@@ -98,9 +156,14 @@ export const fetchStores = async (
       }),
     ]);
 
+    const enrichedStores = stores.map((store) => ({
+      ...store,
+      hopkidBranchId: hopkidBranchMap.get(store.name.trim().toLowerCase()) ?? null,
+    }));
+
     res.json({
       success: true,
-      data: stores,
+      data: enrichedStores,
       total,
       totalAll,
       activeCount,
