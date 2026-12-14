@@ -408,6 +408,9 @@ const FULL_RESULT_PAGE_SIZE = 10000;
 const FULL_SUM_CACHE_TTL_MS = 5 * 60 * 1000;
 const FULL_SUM_CACHE_MAX = 50;
 const fullSumCache = new Map<string, { expiresAt: number; totals: Record<string, number> }>();
+const REPORT_CACHE_TTL_MS = 2 * 60 * 1000;
+const REPORT_CACHE_MAX = 50;
+const reportPageCache = new Map<string, { expiresAt: number; result: HopKidReportResult }>();
 
 export class HopKidReportService {
   /**
@@ -570,15 +573,56 @@ export class HopKidReportService {
       return result;
     }
 
-    const response = await hopkidApiClient.post(def.endpoint, body);
+    const cacheKey = !isExport ? `${def.key}:${JSON.stringify(body)}` : '';
+    if (cacheKey) {
+      const cached = reportPageCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.result;
+      }
+    }
+
+    let response: any;
+    const canFallbackSmallerPage = !isExport && body.pageSize > 25;
+    try {
+      response = await hopkidApiClient.post(
+        def.endpoint,
+        body,
+        undefined,
+        canFallbackSmallerPage ? 25000 : undefined
+      );
+    } catch (err: any) {
+      const isRetryableGatewayError =
+        err instanceof HopKidReportError &&
+        (err.statusCode === 502 || err.statusCode === 504) &&
+        ['ERR_UPSTREAM_HTTP', 'ERR_TIMEOUT', 'ERR_NETWORK', 'ERR_INVALID_JSON'].includes(err.errorCode);
+
+      if (!canFallbackSmallerPage || !isRetryableGatewayError) {
+        throw err;
+      }
+
+      console.warn(
+        `[HopKidReportService] '${def.key}' failed with ${err.statusCode} (${err.errorCode}) at pageSize=${body.pageSize}; retrying with pageSize=25`
+      );
+      body.pageSize = 25;
+      response = await hopkidApiClient.post(def.endpoint, body, undefined, 25000);
+    }
+
     const result = this.normalizeResponse(response, isExport, body.pageNumber, body.pageSize);
 
     // A paged response carries one page of rows, so row fields HopKid does not total
-    // are summed over the full filtered set. HopKid's own totals win if they have them.
-    const sumFields = isExport ? [] : this.rowSumFields(result.data.items);
+    // are summed over the full filtered set. Stock reports never carry sales commission.
+    const sumFields = isExport || def.category === 'stock' ? [] : this.rowSumFields(result.data.items);
     if (sumFields.length > 0) {
       const fullSums = await this.sumFromFullResult(def, body, sumFields);
       if (fullSums) result.data.totals = { ...fullSums, ...(result.data.totals ?? {}) };
+    }
+
+    if (cacheKey) {
+      if (reportPageCache.size >= REPORT_CACHE_MAX) {
+        const oldest = reportPageCache.keys().next().value;
+        if (oldest !== undefined) reportPageCache.delete(oldest);
+      }
+      reportPageCache.set(cacheKey, { expiresAt: Date.now() + REPORT_CACHE_TTL_MS, result });
     }
     return result;
   }

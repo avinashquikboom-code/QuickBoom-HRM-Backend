@@ -89,9 +89,10 @@ export class HopKidApiClient {
   public async post<T = any>(
     endpoint: string,
     body?: any,
-    queryParams?: Record<string, string | number | boolean | undefined | null>
+    queryParams?: Record<string, string | number | boolean | undefined | null>,
+    timeoutMs?: number
   ): Promise<HopKidEnvelope<T>> {
-    return this.request<T>('POST', endpoint, { body, queryParams });
+    return this.request<T>('POST', endpoint, { body, queryParams, timeoutMs });
   }
 
   /**
@@ -103,6 +104,7 @@ export class HopKidApiClient {
     options: {
       body?: any;
       queryParams?: Record<string, string | number | boolean | undefined | null>;
+      timeoutMs?: number;
     } = {}
   ): Promise<HopKidEnvelope<T>> {
     const apiKey = await this.getApiKey();
@@ -116,9 +118,10 @@ export class HopKidApiClient {
       );
     }
 
+    const effectiveTimeoutMs = options.timeoutMs ?? this.timeoutMs;
     const fullUrl = this.buildUrl(endpoint, options.queryParams);
     const controller = new AbortController();
-    const timeoutTimer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const timeoutTimer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
 
     const headers: Record<string, string> = {
       'Accept': 'application/json',
@@ -171,9 +174,11 @@ export class HopKidApiClient {
         } catch {
           // ignore
         }
-        console.error('[HopKidApiClient] Upstream HTTP failure', { method, endpoint, status: response.status });
+        console.error('[HopKidApiClient] Upstream HTTP failure', { method, endpoint, status: response.status, upstreamMessage });
         throw new HopKidReportError(
-          `HopKid service returned HTTP ${response.status}.`,
+          upstreamMessage
+            ? `HopKid service returned HTTP ${response.status}: ${upstreamMessage}`
+            : `HopKid service returned HTTP ${response.status}.`,
           response.status >= 500 ? 502 : response.status,
           'ERR_UPSTREAM_HTTP',
           upstreamMessage
@@ -223,9 +228,9 @@ export class HopKidApiClient {
       }
 
       if (error?.name === 'AbortError' || controller.signal.aborted) {
-        console.error(`[HopKidApiClient] Request timeout for ${endpoint} after ${this.timeoutMs}ms`);
+        console.error(`[HopKidApiClient] Request timeout for ${endpoint} after ${effectiveTimeoutMs}ms`);
         throw new HopKidReportError(
-          `HopKid API request timed out after ${this.timeoutMs / 1000} seconds. Please narrow your date range or filter criteria.`,
+          `HopKid API request timed out after ${Math.round(effectiveTimeoutMs / 1000)} seconds. Please narrow your date range or filter criteria.`,
           504,
           'ERR_TIMEOUT'
         );
