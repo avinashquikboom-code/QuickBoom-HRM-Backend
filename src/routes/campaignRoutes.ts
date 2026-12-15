@@ -604,7 +604,9 @@ router.post('/:id/cancel', handle(async (req, res) => {
 
 router.post('/bulk-delete', handle(async (req, res) => {
   const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  console.info('[CampaignRoutes] POST /bulk-delete requested', { actorId: req.user?.id, count: ids.length, ids });
   const result = await campaignService.deleteCampaigns(ids, req.user?.id);
+  console.info('[CampaignRoutes] POST /bulk-delete completed', { actorId: req.user?.id, ...result });
   res.json({
     success: true,
     message: `Deleted ${result.deletedCount} campaign(s).`,
@@ -613,7 +615,10 @@ router.post('/bulk-delete', handle(async (req, res) => {
 }));
 
 router.delete('/:id', handle(async (req, res) => {
-  const result = await campaignService.deleteCampaign(campaignId(req), req.user?.id);
+  const id = campaignId(req);
+  console.info('[CampaignRoutes] DELETE /:id requested', { actorId: req.user?.id, campaignId: id });
+  const result = await campaignService.deleteCampaign(id, req.user?.id);
+  console.info('[CampaignRoutes] DELETE /:id completed', { actorId: req.user?.id, campaignId: id });
   res.json({ success: true, data: result });
 }));
 

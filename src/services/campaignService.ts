@@ -765,13 +765,20 @@ export class CampaignService {
       const deletableIds = found.filter(c => c.status !== 'SENDING').map(c => c.id);
       const skippedSendingCount = found.length - deletableIds.length;
       if (deletableIds.length === 0) {
+        console.warn('[Campaign] Bulk delete aborted: all selected campaigns are SENDING', { cleanIds });
         throw new CampaignError(409, 'Selected campaigns are currently being dispatched and cannot be deleted');
       }
 
       const deleted = await tx.campaign.deleteMany({
         where: { id: { in: deletableIds }, status: { not: 'SENDING' } },
       });
-      console.info('[Campaign] Bulk permanently deleted', { count: deleted.count });
+      console.info('[Campaign] Bulk permanently deleted', {
+        requestedCount: cleanIds.length,
+        matchedCount: found.length,
+        deletedCount: deleted.count,
+        skippedSendingCount,
+        deletedIds: deletableIds,
+      });
       return {
         deletedIds: deletableIds,
         deletedCount: deleted.count,
