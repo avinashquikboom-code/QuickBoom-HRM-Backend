@@ -95,6 +95,14 @@ function displayLine(raw: any, index: number) {
     configurationMessage: messages.SUBCATEGORY_MAPPING_REQUIRED };
 }
 
+/** A quantity the normalizer accepts: a positive number, or positive decimal text. */
+function hasUsableQuantity(item: any): boolean {
+  const value = [item?.quantity, item?.qty, item?.Qty, item?.Quantity].find(v => v !== undefined && v !== null && v !== '');
+  if (typeof value === 'number') return Number.isFinite(value) && value > 0;
+  if (typeof value === 'string') return /^\d+(\.\d+)?$/.test(value) && Number(value) > 0;
+  return false;
+}
+
 /** Derive a unit rate only from verified line data, never the invoice total. */
 export function invoiceUnitPrice(line: any): number | null {
   const explicit = amount(line.unitPrice ?? line.productPrice ?? line.price ?? line.rate);
@@ -281,6 +289,14 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
   display.splice(0, display.length, ...calculationItems.map(displayLine));
   const itemDataSource = raws.length ? 'INVOICE_PAYLOAD' : saved.length ? 'SAVED_PRODUCT_BREAKDOWN' : 'UNAVAILABLE';
   const settings = await tx.hrmCommissionSettings.findUnique({ where: { id: 1 } });
+  // Quantity prices only per-unit fixed rates. A line with a missing, zero or invalid quantity is
+  // normalized with a placeholder and flagged, and it blocks only a line whose rate needs it.
+  const quantityUnverified = new Set<number>();
+  const normalizableItems = calculationItems.map((item, index) => {
+    if (hasUsableQuantity(item)) return item;
+    quantityUnverified.add(index);
+    return { ...item, quantity: 1 };
+  });
   let doc;
   let saleTime: Awaited<ReturnType<typeof resolveInvoiceSaleTime>>;
   try {
@@ -289,7 +305,7 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
       storeId: context.storeId,
       invoice: { ...(meta?.invoice ?? {}),
         invoiceId: context.reference, invoiceDate: saleTime.occurredAt.toISOString(),
-        storeId: context.storeId, lineItems: calculationItems } } }, (settings?.netBasis && settings.netBasis !== 'UNVERIFIED') ? settings : { netField: settings?.netField ?? 'productNetAmount', netBasis: 'NET_EX_TAX', discounted: true });
+        storeId: context.storeId, lineItems: normalizableItems } } }, (settings?.netBasis && settings.netBasis !== 'UNVERIFIED') ? settings : { netField: settings?.netField ?? 'productNetAmount', netBasis: 'NET_EX_TAX', discounted: true });
   } catch (e: any) {
     const lines = display.map(l => ({ ...l, missingReason: e.message, commissionState:'INVOICE_DATA_MISSING', configurationMessage: invoiceDataMessage(e.message) }));
     return { ...summarizeInvoiceLines(lines),itemDataSource,approvalStatus:sale?.status??'PENDING',reconciliationMessage:invoiceDataMessage(e.message),invoiceDataReason:e.message };
@@ -305,8 +321,10 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
   const lines: any[] = [];
   for (let i=0;i<doc.lines.length;i++) {
     const source: NormalizedLine = doc.lines[i], line = display[i] ?? displayLine(raws[i] ?? {},i);
+    const unverifiedQuantity = quantityUnverified.has(i);
     try {
-      const snapshots = projected.filter(l => l.externalLineId === source.id && l.productId === source.productId && l.variantId === source.variantId && l.quantity.equals(source.quantity) && (l.basis === 'NET_EX_TAX' ? source.exTax : source.inclTax)?.equals(l.eligibleRevenue));
+      // A placeholder quantity cannot identify a projected line, so projection is skipped for it.
+      const snapshots = unverifiedQuantity ? [] : projected.filter(l => l.externalLineId === source.id && l.productId === source.productId && l.variantId === source.variantId && l.quantity.equals(source.quantity) && (l.basis === 'NET_EX_TAX' ? source.exTax : source.inclTax)?.equals(l.eligibleRevenue));
       if (snapshots.length === 1) {
         lines.push(await projectedInvoiceLine(tx,snapshots[0],line)); continue;
       }
@@ -317,10 +335,18 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
       Object.assign(line,{commissionRate:rate.rate.toNumber(),commissionType:rate.type,fixedBasis:rate.fixedBasis,rateId:rate.id,basis:rate.basis});
       const revenue=rate.basis==='NET_EX_TAX'?source.exTax:source.inclTax;
       if (revenue===undefined) { Object.assign(line,{eligibleSaleAmount:null,saleAmount:null}); throw new Error('DISCOUNTED_NET_AMOUNT_BASIS_UNVERIFIED'); }
+      // Only a per-unit fixed rate needs the quantity to be priced.
+      if (unverifiedQuantity && rate.type !== 'PERCENTAGE' && rate.fixedBasis === 'UNIT') throw new Error('QUANTITY_INVALID');
       lines.push({ ...line,eligibleSaleAmount:revenue.toNumber(),saleAmount:revenue.toNumber(),commissionRate:rate.rate.toNumber(),
         commissionAmount:revenue.isZero()?0:earning(revenue,source.quantity,rate).toNumber(),commissionType:rate.type,fixedBasis:rate.fixedBasis,rateId:rate.id,
         basis:rate.basis,commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
-    } catch(e:any) { lines.push({ ...line,missingReason:e.message,configurationMessage:messages[e.message] ?? 'Subcategory commission configuration requires review.' }); }
+    } catch(e:any) {
+      // A missing quantity is invoice data to verify, not a missing subcategory rate.
+      const dataMissing = e.message === 'QUANTITY_INVALID';
+      lines.push({ ...line,missingReason:e.message,
+        ...(dataMissing ? { commissionState:'INVOICE_DATA_MISSING', configurationMessage:invoiceDataMessage(e.message) }
+          : { configurationMessage:messages[e.message] ?? 'Subcategory commission configuration requires review.' }) });
+    }
   }
   return { ...summarizeInvoiceLines(lines),itemDataSource,approvalStatus:sale?.status??'PENDING',
     saleOccurredAt:doc.occurredAt.toISOString(),saleTimestampField:saleTime.field,saleTimestampRaw:saleTime.rawValue,
