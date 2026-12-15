@@ -66,9 +66,11 @@ const SALES_ITEM_COLUMNS: ReportColumnConfig = {
   totalsKeyMap: { taxableAmount: 'taxable' },
 };
 
-// Row fields that HopKid's `totals` leave out. Any report whose rows carry one of
-// these gets it summed over the full filtered result set (see sumFromFullResult).
-const ROW_SUM_FIELDS = ['commission'];
+// Row fields that HopKid's `totals` leave out. Any commission amount column (for example
+// `commission` or `commissionAmount`) gets summed over the full filtered result set (see
+// sumFromFullResult). Commission rates and percentages are not amounts, so they are skipped.
+const COMMISSION_AMOUNT_FIELD = /commission/i;
+const NON_AMOUNT_FIELD = /(rate|percent|pct|%)/i;
 
 export interface ReportRequestPayload {
   fromDate?: string;
@@ -690,11 +692,22 @@ export class HopKidReportService {
     return { ...totals, ...this.rowSums(items, this.rowSumFields(items)) };
   }
 
-  /** Row fields from ROW_SUM_FIELDS that these rows actually carry. */
+  /** Commission amount fields that these rows carry with numeric values. */
   private rowSumFields(items: any[]): string[] {
-    return ROW_SUM_FIELDS.filter(field =>
-      items.some(row => row !== null && typeof row === 'object' && field in row)
-    );
+    const isNumeric = (v: unknown) =>
+      typeof v === 'number'
+        ? Number.isFinite(v)
+        : typeof v === 'string' && v.trim() !== '' && Number.isFinite(Number(v));
+    const fields = new Set<string>();
+    for (const row of items) {
+      if (row === null || typeof row !== 'object') continue;
+      for (const [key, value] of Object.entries(row)) {
+        if (COMMISSION_AMOUNT_FIELD.test(key) && !NON_AMOUNT_FIELD.test(key) && isNumeric(value)) {
+          fields.add(key);
+        }
+      }
+    }
+    return [...fields];
   }
 
   /** Sums of the given row fields over `items`, rounded to two decimals. */
