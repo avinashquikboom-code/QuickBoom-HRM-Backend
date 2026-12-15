@@ -747,6 +747,39 @@ export class CampaignService {
     });
   }
 
+  /** Bulk permanent deletion within actor scope, skipping campaigns currently SENDING. */
+  async deleteCampaigns(ids: string[], actorId?: number) {
+    const cleanIds = Array.from(
+      new Set((ids || []).map(v => String(v || '').trim()).filter(v => v && v.length <= 128 && !v.includes('/')))
+    ).slice(0, 100);
+    if (cleanIds.length === 0) throw new CampaignError(400, 'Select at least one campaign to delete');
+
+    const scope = await this.campaignScope(actorId);
+    return withCampaignImageLock(async tx => {
+      const found = await tx.campaign.findMany({
+        where: { id: { in: cleanIds }, ...scope },
+        select: { id: true, status: true },
+      });
+      if (found.length === 0) throw new CampaignError(404, 'No matching campaigns found');
+
+      const deletableIds = found.filter(c => c.status !== 'SENDING').map(c => c.id);
+      const skippedSendingCount = found.length - deletableIds.length;
+      if (deletableIds.length === 0) {
+        throw new CampaignError(409, 'Selected campaigns are currently being dispatched and cannot be deleted');
+      }
+
+      const deleted = await tx.campaign.deleteMany({
+        where: { id: { in: deletableIds }, status: { not: 'SENDING' } },
+      });
+      console.info('[Campaign] Bulk permanently deleted', { count: deleted.count });
+      return {
+        deletedIds: deletableIds,
+        deletedCount: deleted.count,
+        skippedSendingCount,
+      };
+    });
+  }
+
   /**
    * Get single campaign by ID with recipient stats
    */

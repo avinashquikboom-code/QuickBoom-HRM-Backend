@@ -602,6 +602,16 @@ router.post('/:id/cancel', handle(async (req, res) => {
   }));
 }));
 
+router.post('/bulk-delete', handle(async (req, res) => {
+  const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const result = await campaignService.deleteCampaigns(ids, req.user?.id);
+  res.json({
+    success: true,
+    message: `Deleted ${result.deletedCount} campaign(s).`,
+    data: result,
+  });
+}));
+
 router.delete('/:id', handle(async (req, res) => {
   const result = await campaignService.deleteCampaign(campaignId(req), req.user?.id);
   res.json({ success: true, data: result });
