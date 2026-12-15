@@ -22,14 +22,35 @@ export class FirebaseNotificationService {
     data?: Record<string, string>,
     options?: NotificationOptions
   ): Promise<BatchResponse> {
-    if (!tokens || tokens.length === 0) {
+    const cleanTokens = Array.from(
+      new Set((tokens || []).map((t) => (typeof t === 'string' ? t.trim() : '')).filter(Boolean))
+    );
+    if (cleanTokens.length === 0) {
       throw new Error('No FCM tokens provided');
     }
 
     const messagingInstance = this.getMessagingInstance();
-    const imageUrl = options?.imageUrl || data?.imageUrl || data?.image || undefined;
+    const rawImageUrl = options?.imageUrl || data?.imageUrl || data?.image || undefined;
+    const imageUrl =
+      typeof rawImageUrl === 'string' && /^https?:\/\/.+/i.test(rawImageUrl.trim())
+        ? rawImageUrl.trim()
+        : undefined;
 
-    const webLink = data?.web_url;
+    const sanitizedData: Record<string, string> = {};
+    if (data && typeof data === 'object') {
+      for (const [k, v] of Object.entries(data)) {
+        if (v !== undefined && v !== null) {
+          sanitizedData[k] = String(v);
+        }
+      }
+    }
+    if (imageUrl) {
+      sanitizedData.imageUrl = imageUrl;
+    } else {
+      delete sanitizedData.imageUrl;
+    }
+
+    const webLink = sanitizedData.web_url;
     const message: BaseMessage = {
       notification: {
         title,
@@ -37,10 +58,9 @@ export class FirebaseNotificationService {
         ...(imageUrl ? { imageUrl } : {}),
       },
       data: {
-        ...data,
-        ...(imageUrl ? { imageUrl } : {}),
+        ...sanitizedData,
         timestamp: new Date().toISOString(),
-        type: data?.type || 'general',
+        type: sanitizedData.type || 'general',
       },
       android: {
         priority: options?.priority?.normal ? 'normal' : 'high',
@@ -94,8 +114,8 @@ export class FirebaseNotificationService {
       let totalSuccess = 0;
       let totalFailure = 0;
 
-      for (let i = 0; i < tokens.length; i += CHUNK_SIZE) {
-        const tokenBatch = tokens.slice(i, i + CHUNK_SIZE);
+      for (let i = 0; i < cleanTokens.length; i += CHUNK_SIZE) {
+        const tokenBatch = cleanTokens.slice(i, i + CHUNK_SIZE);
         const batchResponse = await messagingInstance.sendEachForMulticast({
           tokens: tokenBatch,
           ...message,
@@ -126,7 +146,7 @@ export class FirebaseNotificationService {
       console.log(`📱 Firebase Notification Sent:`, {
         successCount: totalSuccess,
         failureCount: totalFailure,
-        totalTokens: tokens.length,
+        totalTokens: cleanTokens.length,
       });
 
       return {

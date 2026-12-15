@@ -7,6 +7,9 @@ import { campaignService } from '../services/campaignService';
 import { CampaignError, validateCampaign, validModes } from '../services/campaignPolicy';
 import { Role } from '@prisma/client';
 import { prisma } from '../utils/db';
+import { diagnoseFirebaseConfiguration } from '../scripts/notificationPushDiagnostics';
+import { firebaseNotificationService } from '../services/firebaseNotificationService';
+import { safeFcmError } from '../utils/fcmErrors';
 
 const router = Router();
 const campaignId = (req: AuthenticatedRequest): string => {
@@ -379,6 +382,139 @@ router.post('/', handle(async (req, res) => {
     message: 'Campaign created successfully.',
     data: campaign,
   }));
+}));
+
+router.get('/push-status', handle(async (req, res) => {
+  const scope = await campaignService.actorScope(req.user?.id);
+  const firebase = diagnoseFirebaseConfiguration();
+  const scopedEmployees = await prisma.employee.findMany({
+    where: { AND: [scope, { status: { in: ['active', 'ACTIVE'] } }, { userId: { not: null } }] },
+    select: { userId: true },
+  });
+  const userIds = scopedEmployees.map(e => e.userId).filter((u): u is number => typeof u === 'number');
+  let activeDeviceTokens = 0;
+  if (userIds.length > 0) {
+    const [fcmRows, deviceRows] = await Promise.all([
+      prisma.fCMToken.findMany({ where: { userId: { in: userIds }, isActive: true }, select: { token: true } }),
+      prisma.device.findMany({ where: { userId: { in: userIds } }, select: { fcmToken: true } }),
+    ]);
+    activeDeviceTokens = new Set([
+      ...fcmRows.map(r => r.token.trim()),
+      ...deviceRows.map(r => r.fcmToken.trim()),
+    ].filter(Boolean)).size;
+  }
+  res.json({
+    success: true,
+    data: {
+      initialized: firebase.messagingInitialized,
+      projectId: firebase.configuredProjectId,
+      projectMatchesMobile: firebase.projectMatchesMobile,
+      errorCode: firebase.initializationErrorCode || firebase.credentialError?.code || null,
+      errorMessage: firebase.credentialError?.message || null,
+      activeDeviceTokens,
+    },
+  });
+}));
+
+router.get('/test-push/employees', handle(async (req, res) => {
+  const scope = await campaignService.actorScope(req.user?.id);
+  const employees = await prisma.employee.findMany({
+    where: { AND: [scope, { status: { in: ['active', 'ACTIVE'] } }, { userId: { not: null } }] },
+    select: { id: true, firstName: true, lastName: true, employeeCode: true, userId: true },
+    orderBy: [{ firstName: 'asc' }, { id: 'asc' }],
+    take: 250,
+  });
+  const userIds = employees.map(e => e.userId).filter((u): u is number => typeof u === 'number');
+  const tokenMap = new Map<number, Set<string>>();
+  if (userIds.length > 0) {
+    const [fcmRows, deviceRows] = await Promise.all([
+      prisma.fCMToken.findMany({ where: { userId: { in: userIds }, isActive: true }, select: { userId: true, token: true } }),
+      prisma.device.findMany({ where: { userId: { in: userIds } }, select: { userId: true, fcmToken: true } }),
+    ]);
+    for (const r of fcmRows) {
+      if (!r.token?.trim()) continue;
+      if (!tokenMap.has(r.userId)) tokenMap.set(r.userId, new Set());
+      tokenMap.get(r.userId)!.add(r.token.trim());
+    }
+    for (const r of deviceRows) {
+      if (!r.fcmToken?.trim()) continue;
+      if (!tokenMap.has(r.userId)) tokenMap.set(r.userId, new Set());
+      tokenMap.get(r.userId)!.add(r.fcmToken.trim());
+    }
+  }
+  const data = employees.map(e => ({
+    id: e.id,
+    name: `${e.firstName || ''} ${e.lastName || ''}`.trim() || e.employeeCode || `Employee #${e.id}`,
+    employeeCode: e.employeeCode || '',
+    deviceCount: e.userId ? (tokenMap.get(e.userId)?.size ?? 0) : 0,
+  }));
+  res.json({ success: true, data });
+}));
+
+router.post('/test-push', handle(async (req, res) => {
+  const scope = await campaignService.actorScope(req.user?.id);
+  const employeeId = Number(req.body?.employeeId);
+  const title = String(req.body?.title || '').trim() || 'Test Campaign Push';
+  const body = String(req.body?.body || '').trim() || 'This is a test push notification from HopKid HRM.';
+  if (!Number.isSafeInteger(employeeId) || employeeId <= 0) {
+    throw new CampaignError(400, 'Please select a valid employee');
+  }
+  const employee = await prisma.employee.findFirst({
+    where: { AND: [scope, { id: employeeId }] },
+    select: { id: true, userId: true, firstName: true, lastName: true },
+  });
+  if (!employee) throw new CampaignError(404, 'Employee not found in your authorized scope');
+  if (!employee.userId) throw new CampaignError(400, 'Selected employee does not have a registered user account');
+
+  const [fcmRows, deviceRows] = await Promise.all([
+    prisma.fCMToken.findMany({ where: { userId: employee.userId, isActive: true }, select: { token: true } }),
+    prisma.device.findMany({ where: { userId: employee.userId }, select: { fcmToken: true } }),
+  ]);
+  const tokens = Array.from(new Set([
+    ...fcmRows.map(r => r.token?.trim() || ''),
+    ...deviceRows.map(r => r.fcmToken?.trim() || ''),
+  ].filter(Boolean)));
+  if (tokens.length === 0) {
+    throw new CampaignError(400, 'Selected employee has no registered FCM device tokens. Ask them to sign in to the mobile app first.');
+  }
+
+  try {
+    const batch = await firebaseNotificationService.sendNotificationToTokens(tokens, title, body, {
+      type: 'CAMPAIGN',
+      category: 'CAMPAIGN',
+      notificationType: 'TEST_PUSH',
+      click_action: 'FLUTTER_NOTIFICATION_CLICK',
+    }, { priority: { high: true } });
+
+    const errorDetails = batch.responses
+      .filter(r => !r.success)
+      .map(r => safeFcmError(r.error, tokens));
+    const messageIds = batch.responses
+      .filter(r => r.success && r.messageId)
+      .map(r => r.messageId as string);
+
+    const status = batch.successCount === 0 && batch.failureCount > 0 ? 502 : 200;
+    res.status(status).json({
+      success: batch.successCount > 0,
+      message: batch.successCount > 0
+        ? `Firebase accepted ${batch.successCount} of ${tokens.length} device token(s).`
+        : `Firebase rejected all ${tokens.length} device token(s).`,
+      data: {
+        totalTokens: tokens.length,
+        acceptedTokens: batch.successCount,
+        failedTokens: batch.failureCount,
+        messageIds,
+        errors: errorDetails,
+      },
+    });
+  } catch (err: any) {
+    const diag = safeFcmError(err, tokens);
+    res.status(502).json({
+      success: false,
+      message: diag.message || 'Firebase Admin SDK failed to send test push.',
+      data: { totalTokens: tokens.length, acceptedTokens: 0, failedTokens: tokens.length, messageIds: [], errors: [diag] },
+    });
+  }
 }));
 
 /**
