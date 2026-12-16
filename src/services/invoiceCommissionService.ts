@@ -873,6 +873,77 @@ export async function resolveInvoiceStore(
   return null;
 }
 
+/**
+ * A sales exchange is stored as a return record (<no>-RET) and a new-item record (<no>-NEW), and the
+ * app opens it by its number (12) or its invoice number (HWMEX12). Build one detail from both.
+ */
+async function exchangeInvoiceDetail(tx: Tx, employee: any, rawRef: string) {
+  const num = /^(?:HWM)?EX-?(\d+)$/i.exec(rawRef)?.[1] ?? (/^\d+$/.test(rawRef) ? rawRef : null);
+  const bases = [...new Set([rawRef, ...(num ? [`HWMEX${num}`, `EX${num}`] : [])])];
+  const ids = bases.flatMap(b => [b, `${b}-RET`, `${b}-NEW`]);
+  const parts = await tx.commissionTransaction.findMany({
+    where: { employeeId: employee.id, eventType: 'SALES_EXCHANGE', OR: [{ billId: { in: ids } }, { invoiceNumber: { in: ids } }] },
+    orderBy: { id: 'asc' }, include: { store: true },
+  });
+  if (!parts.length) return null;
+  const base = String(parts[0].billId ?? parts[0].invoiceNumber ?? rawRef).replace(/-(RET|NEW)$/i, '');
+  const net = (field: 'saleAmount' | 'commissionAmount') =>
+    money(parts.reduce((n, t) => n.plus(String((t as any)[field] ?? 0)), new D(0))).toNumber();
+  const payload = await findInvoicePayload(tx, [base, ...bases], parts[0].storeId);
+  const meta = payload ? extractWebhookMeta(payload.raw) : null;
+  const items: any[] = list(meta?.lineItems);
+
+  let lines: any[];
+  if (items.length) {
+    lines = items.map((item, i) => {
+      const line = displayLine(item, i);
+      const ret = parseIsOld(item);
+      const amt = Math.abs(Number(item.productNetAmount ?? item.netAmount ?? item.amount ?? line.saleAmount ?? 0)) || 0;
+      const comm = amount(item.commissionAmount ?? item.productCommission);
+      const pct = amount(item.commission ?? item.commissionRate);
+      return { ...line, name: line.productName, quantity: line.quantity,
+        saleAmount: ret ? -amt : amt, eligibleSaleAmount: ret ? -amt : amt,
+        commissionRate: pct, commissionType: 'PERCENTAGE',
+        commissionAmount: comm === null ? null : (ret ? -Math.abs(comm) : Math.abs(comm)),
+        commissionState: comm === null ? 'MISSING_CONFIGURATION' : 'CONFIGURED', missingReason: null,
+        configurationMessage: null, isReturn: ret };
+    });
+  } else {
+    const rows = await tx.sales.findMany({ where: { billId: { startsWith: `${base}-` }, employeeId: employee.id }, orderBy: { id: 'asc' } });
+    lines = rows.map((row: any, i: number) => {
+      const ret = Number(row.netAmount) < 0;
+      const name = /:\s*(.+?)\s*\(EX:/.exec(String(row.description ?? ''))?.[1] ?? 'Product';
+      return { saleItemId: String(row.id), productID: null, productName: name, name, quantity: 1,
+        saleAmount: Number(row.netAmount), eligibleSaleAmount: Number(row.netAmount), commissionRate: null, commissionAmount: null,
+        commissionState: 'CONFIGURED', missingReason: null, configurationMessage: null, isReturn: ret, index: i };
+    });
+  }
+  const summary: any = summarizeInvoiceLines(lines);
+  const totalCommission = net('commissionAmount'), totalSale = net('saleAmount');
+  const first = parts[0] as any;
+  const at = first.createdAt;
+  return {
+    billId: getNumericInvoiceNumber({ billId: base, invoiceNumber: base, id: first.id }),
+    billNumber: getNumericInvoiceNumber({ billId: base, invoiceNumber: base, id: first.id }),
+    invoiceNumber: base, invoiceNo: base,
+    saleAmount: totalSale, grossSale: totalSale, discount: 0, tax: 0,
+    ...summary,
+    commissionAmount: totalCommission, commissionEarned: totalCommission, totalCommission, newCommission: totalCommission,
+    calculatedCommissionAmount: totalCommission, commission: totalCommission,
+    commissionState: 'COMPLETE', hasUnresolvedInvoiceItems: false, hasMissingConfiguration: false, hasMissingInvoiceData: false,
+    rateDisplay: 'Sales exchange (return reversed, new item added)',
+    status: first.status, date: at, createdAt: at, description: first.notes ?? null,
+    oldAmount: first.oldAmount !== null && first.oldAmount !== undefined ? Number(first.oldAmount) : 0,
+    oldCommission: first.oldCommission !== null && first.oldCommission !== undefined ? Number(first.oldCommission) : 0,
+    newAmount: first.newAmount !== null && first.newAmount !== undefined ? Number(first.newAmount) : totalSale,
+    customerName: meta?.customerName ?? null, customerPhone: meta?.customerPhone ?? null, paymentMode: meta?.paymentMode ?? null,
+    storeName: meta?.storeName ?? first.store?.name ?? employee.store?.name ?? null,
+    externalEventId: payload?.id ?? null,
+    products: lines.map((line: any) => ({ ...line, name: line.productName ?? line.name ?? 'Product', price: line.unitPrice ?? null })),
+    employee: { name: `${employee.firstName} ${employee.lastName}`.trim(), code: employee.employeeCode },
+  };
+}
+
 export async function mobileInvoiceDetail(userId: number, billId: string, role: string) {
   return prisma.$transaction(async tx=>{
     const employee=await tx.employee.findFirst({where:{userId},include:{store:true,branch:true}});
@@ -892,6 +963,10 @@ export async function mobileInvoiceDetail(userId: number, billId: string, role: 
     if(matches.length>1) throw Object.assign(new Error('Invoice commission records are ambiguous. Accounting review is required.'),{status:409});
 
     let sale=matches[0]??null;
+    if(!sale) {
+      const exchange=await exchangeInvoiceDetail(tx,employee,rawRef);
+      if(exchange) return exchange;
+    }
     if(!sale&&/^\d+$/.test(rawRef)&&Number(rawRef)<=2147483647) {
       const candidate=await tx.commissionTransaction.findFirst({
         where:{employeeId:employee.id,id:Number(rawRef)},
