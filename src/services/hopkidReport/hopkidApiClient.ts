@@ -136,7 +136,11 @@ export class HopKidApiClient {
 
     const startTime = Date.now();
     try {
-      console.info(`[HopKidApiClient] -> ${method} ${endpoint}`);
+      console.info(`[HopKidApiClient] -> ${method} ${endpoint}`, {
+        queryParams: options.queryParams || null,
+        body: method === 'POST' ? (options.body ?? {}) : undefined,
+        timeoutMs: effectiveTimeoutMs,
+      });
 
       const response = await fetch(fullUrl, {
         method,
@@ -149,7 +153,7 @@ export class HopKidApiClient {
       console.info(`[HopKidApiClient] <- ${method} ${endpoint} HTTP ${response.status} (${durationMs}ms)`);
 
       if (response.status === 401) {
-        console.error('[HopKidApiClient] Upstream authentication rejected', { method, endpoint, status: response.status });
+        console.error('[HopKidApiClient] Upstream authentication rejected', { method, endpoint, status: response.status, durationMs });
         throw new HopKidReportError(
           'HopKid API rejected credentials (401 Unauthorized). Verify that HOPKID_REPORT_API_KEY is valid and authorized for reports.',
           401,
@@ -158,7 +162,7 @@ export class HopKidApiClient {
       }
 
       if (response.status === 404) {
-        console.error('[HopKidApiClient] Upstream endpoint not found', { method, endpoint, status: response.status });
+        console.error('[HopKidApiClient] Upstream endpoint not found', { method, endpoint, status: response.status, durationMs });
         throw new HopKidReportError(
           `HopKid endpoint not found (404 Not Found): ${endpoint}`,
           404,
@@ -168,13 +172,33 @@ export class HopKidApiClient {
 
       if (!response.ok) {
         let upstreamMessage: string | undefined;
+        let rawPreview = '';
         try {
-          const errorBody = await response.json() as { message?: unknown };
-          if (typeof errorBody?.message === 'string') upstreamMessage = errorBody.message.slice(0, 300);
+          const rawText = await response.text();
+          rawPreview = rawText.slice(0, 500);
+          const errorBody = JSON.parse(rawText) as Record<string, unknown>;
+          const candidate =
+            errorBody?.message ??
+            errorBody?.Message ??
+            errorBody?.error ??
+            errorBody?.title ??
+            errorBody?.detail;
+          if (typeof candidate === 'string' && candidate.trim()) {
+            upstreamMessage = candidate.trim().slice(0, 300);
+          }
         } catch {
-          // ignore
+          if (rawPreview.trim()) {
+            upstreamMessage = rawPreview.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
+          }
         }
-        console.error('[HopKidApiClient] Upstream HTTP failure', { method, endpoint, status: response.status, upstreamMessage });
+        console.error('[HopKidApiClient] Upstream HTTP failure', {
+          method,
+          endpoint,
+          status: response.status,
+          durationMs,
+          upstreamMessage,
+          rawPreview,
+        });
         throw new HopKidReportError(
           upstreamMessage
             ? `HopKid service returned HTTP ${response.status}: ${upstreamMessage}`
@@ -186,9 +210,18 @@ export class HopKidApiClient {
       }
 
       let json: any;
+      const responseText = await response.text();
       try {
-        json = await response.json();
+        json = JSON.parse(responseText);
       } catch (err: any) {
+        console.error('[HopKidApiClient] Invalid JSON response', {
+          method,
+          endpoint,
+          status: response.status,
+          durationMs,
+          rawPreview: responseText.slice(0, 500),
+          parseError: err?.message,
+        });
         throw new HopKidReportError(
           `Failed to parse HopKid JSON response: ${err?.message || 'Invalid JSON format'}`,
           502,
@@ -200,6 +233,7 @@ export class HopKidApiClient {
       if (typeof json === 'object' && json !== null && !Array.isArray(json)) {
         if (json.success === false) {
           const msg = typeof json.message === 'string' ? json.message.slice(0, 300) : 'HopKid reported an unsuccessful request.';
+          console.warn('[HopKidApiClient] Upstream reported success=false', { method, endpoint, durationMs, msg });
           if (/unauthorized/i.test(msg)) {
             throw new HopKidReportError(
               `HopKid API authentication failed: ${msg}`,
@@ -216,11 +250,18 @@ export class HopKidApiClient {
           );
         }
         if (json.success !== true || !Object.prototype.hasOwnProperty.call(json, 'data')) {
+          console.error('[HopKidApiClient] Unexpected response envelope', {
+            method,
+            endpoint,
+            durationMs,
+            keys: Object.keys(json),
+          });
           throw new HopKidReportError('HopKid response did not match the expected success/data envelope.', 502, 'ERR_INVALID_ENVELOPE');
         }
         return json as HopKidEnvelope<T>;
       }
 
+      console.error('[HopKidApiClient] Unexpected non-object response', { method, endpoint, durationMs, type: typeof json });
       throw new HopKidReportError('HopKid returned an unexpected response format.', 502, 'ERR_INVALID_ENVELOPE');
     } catch (error: any) {
       if (error instanceof HopKidReportError) {

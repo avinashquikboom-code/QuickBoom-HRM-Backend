@@ -14,6 +14,12 @@ import { HopKidReportError } from '../../services/hopkidReport/hopkidApiClient';
 
 function handleError(res: Response, error: any, defaultMsg = 'HopKid Report request failed') {
   if (error instanceof HopKidReportError) {
+    console.error('[HopKidReportController] HopKidReportError', {
+      statusCode: error.statusCode,
+      errorCode: error.errorCode,
+      message: error.message,
+      upstreamMessage: error.upstreamMessage,
+    });
     return res.status(error.statusCode).json({
       success: false,
       message: error.message,
@@ -127,7 +133,13 @@ export class HopKidReportController {
           ...req.query,
           ...req.body,
         };
+        console.info('[HopKidReportController] Executing report', { reportKey, payload });
         const result = await hopkidReportService.executeReport(reportKey, payload);
+        console.info('[HopKidReportController] Report succeeded', {
+          reportKey,
+          itemsCount: result?.data?.items?.length ?? 0,
+          totalCount: result?.data?.totalCount ?? 0,
+        });
         return res.json(result);
       } catch (error) {
         return handleError(res, error, `Failed to execute report: ${reportKey}`);
