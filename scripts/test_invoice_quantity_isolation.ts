@@ -57,17 +57,17 @@ async function main() {
     assert.equal(r.hasMissingInvoiceData, false, `percentage invoice with quantity ${JSON.stringify(bad)}`);
   }
 
-  // Per-unit fixed rate: 2.75 per unit. The line with a bad quantity cannot be priced; the
-  // other line keeps its amount and the invoice total stays unavailable.
+  // Per-unit fixed rate: 2.75 per unit. A line with no usable quantity earns 0 commission,
+  // and the other line keeps its amount.
   const perUnit: Policy = { type: 'FIXED', rate: new Prisma.Decimal('2.75'), fixedBasis: 'UNIT' };
   r = await calc(perUnit, [line('a', 2, 1000), line('b', 0, 500)]);
-  assert.equal(r.commissionAmount, null);
-  assert.equal(r.hasMissingInvoiceData, true);
+  assert.equal(r.commissionAmount, 5.5);
+  assert.equal(r.hasMissingInvoiceData, false);
   const [a, b] = r.productCommissionBreakdown;
   assert.equal(a.commissionAmount, 5.5, '2 units at 2.75');
   assert.equal(a.commissionState, 'CONFIGURED');
-  assert.equal(b.missingReason, 'QUANTITY_INVALID');
-  assert.equal(b.commissionState, 'INVOICE_DATA_MISSING');
+  assert.equal(b.commissionAmount, 0, 'no quantity earns 0');
+  assert.equal(b.commissionState, 'CONFIGURED');
 
   // Per-line fixed rate: quantity is not needed, so both lines are priced.
   const perLine: Policy = { type: 'FIXED', rate: new Prisma.Decimal('2.75'), fixedBasis: 'LINE' };
