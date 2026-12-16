@@ -648,6 +648,9 @@ export const getMobileWebhookLogs = async (
 
         // Skip if already covered by WebhookLog (same billId)
         if (numInv && results.some((r) => r.billId === numInv)) continue;
+        // The same delivery can sit in both log tables under different bill numbers (an exchange
+        // without a usable invoice number). The source event id is the same, so skip it.
+        if (meta.eventId && results.some((r) => r.externalEventId === meta.eventId)) continue;
 
         const hAmtVal = Number(log.amount ?? meta.amount ?? 0);
 

@@ -938,6 +938,7 @@ export function extractWebhookMeta(data: any): ExtractedWebhookMeta {
     creditNote.cnNo ||
     creditNote.CNNo ||
     creditNote.creditNoteNo ||
+    creditNote.exchangeInvoiceNo ||
     creditNote.InvoiceNo ||
     creditNote.invoiceNo ||
     creditNote.invoiceNumber ||
@@ -972,6 +973,11 @@ export function extractWebhookMeta(data: any): ExtractedWebhookMeta {
   // 2. Resolve numeric Bill ID (strictly numeric, never a UUID)
   const isUuidPattern = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/i;
   let resolvedBillId: string | null = null;
+
+  // A sales exchange carries its own invoice number (e.g. HWMEX11). Use it as-is, never digits
+  // pulled out of another field.
+  const exchangeInvoiceNo = !isCreditNote ? (payload?.data?.salesExchange || payload?.salesExchange || {}).exchangeInvoiceNo : null;
+  if (exchangeInvoiceNo && String(exchangeInvoiceNo).trim()) resolvedBillId = String(exchangeInvoiceNo).trim();
 
   const billCandidates = [
     (isCreditNote && cnNo),
@@ -1044,7 +1050,7 @@ export function extractWebhookMeta(data: any): ExtractedWebhookMeta {
     rawInvoiceNumber,
   ];
 
-  for (const cand of billCandidates) {
+  for (const cand of (resolvedBillId ? [] : billCandidates)) {
     if (cand === null || cand === undefined) continue;
     if (typeof cand === 'number' && cand > 0 && cand <= 2147483647) {
       resolvedBillId = String(cand);
@@ -1123,6 +1129,11 @@ export function extractWebhookMeta(data: any): ExtractedWebhookMeta {
             payload?.grandTotal ??
             payload?.netAmount
           ));
+
+  // A sales exchange reports its own net amount. Prefer it over the sum of its lines, which adds
+  // the returned and the new items together.
+  const exchangeNet = !isCreditNote ? safeParseAmount((payload?.data?.salesExchange || payload?.salesExchange || {}).netAmount) : 0;
+  if (exchangeNet > 0) rawAmount = exchangeNet;
 
   let amount = safeParseAmount(rawAmount);
 
