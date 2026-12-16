@@ -313,7 +313,11 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
     const lines = display.map((l, i) => {
       const src: any = calculationItems[i] ?? {};
       const sent = amount(src.commissionAmount ?? src.productCommission);
-      if (sent !== null && sent >= 0) {
+      // Only for a duplicate line or a line with no product ID. Not for unrecognised statuses (HOLD) or a zero placeholder ID.
+      const rawProduct = String(src.productID ?? src.productId ?? src.ProductID ?? '').trim();
+      const placeholderProduct = rawProduct === '00000000-0000-0000-0000-000000000000';
+      const eligible = e.message === 'AMBIGUOUS_DUPLICATE_PRODUCT_LINES' || (e.message === 'PRODUCT_ID_MISSING' && !placeholderProduct);
+      if (eligible && sent !== null && sent >= 0) {
         const revenue = amount(src.productNetAmount ?? src.netAmount ?? src.amount ?? l.saleAmount);
         const ret = parseIsOld(src);
         const pct = amount(src.commission ?? src.commissionRate);
