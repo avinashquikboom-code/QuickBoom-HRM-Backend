@@ -51,8 +51,10 @@ export class HopKidFilterService {
    * Invalidate and clear all filter caches.
    */
   public clearCache(): void {
-    this.cache.clear();
-    console.info('[HopKidFilterService] Filter cache cleared.');
+    // Expire rather than delete: the next read refetches, but if HopKid is unavailable
+    // the last good list is still served instead of an empty/failed dropdown.
+    for (const entry of this.cache.values()) entry.cachedAt = 0;
+    console.info('[HopKidFilterService] Filter cache expired.');
   }
 
   /**
@@ -66,7 +68,7 @@ export class HopKidFilterService {
     departments: number;
     suppliers: number;
   }> {
-    this.clearCache();
+    // Do not clear first: if HopKid is down, the last good lists must stay available.
     const [branches, brands, categories, subcategories, departments, suppliers] = await Promise.all([
       this.getBranches(true),
       this.getBrands(true),
@@ -378,7 +380,14 @@ export class HopKidFilterService {
         type,
         cachedDataAvailable: Boolean(entry),
         errorName: error instanceof Error ? error.name : 'UnknownError',
+        errorMessage: error instanceof Error ? error.message : undefined,
       });
+      // Keep serving the last successfully fetched list (real HopKid data, just older)
+      // rather than failing; the entry is left untouched so the next call retries upstream.
+      if (entry) {
+        console.warn(`[HopKidFilterService] Serving stale '${type}' filter cache (${Math.round((now - entry.cachedAt) / 1000)}s old) after upstream failure.`);
+        return entry.data;
+      }
       throw error;
     }
   }

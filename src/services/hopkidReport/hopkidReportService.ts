@@ -593,10 +593,10 @@ export class HopKidReportService {
         canFallbackSmallerPage ? 25000 : undefined
       );
     } catch (err: any) {
-      const isRetryableGatewayError =
-        err instanceof HopKidReportError &&
-        (err.statusCode === 502 || err.statusCode === 504) &&
-        ['ERR_UPSTREAM_HTTP', 'ERR_TIMEOUT', 'ERR_NETWORK', 'ERR_INVALID_JSON'].includes(err.errorCode);
+      // Only retry smaller when there is evidence the payload size is the problem
+      // (timeout / 504 / 413). A plain upstream HTTP 500 or 502 is the server failing and
+      // retrying the same request with a smaller page just doubles the load.
+      const isRetryableGatewayError = err instanceof HopKidReportError && err.isPayloadSizeSuspect;
 
       if (!canFallbackSmallerPage || !isRetryableGatewayError) {
         throw err;

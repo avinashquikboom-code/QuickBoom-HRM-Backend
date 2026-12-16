@@ -10,14 +10,71 @@ export class HopKidReportError extends Error {
   public readonly statusCode: number;
   public readonly errorCode: string;
   public readonly upstreamMessage?: string;
+  /** Raw HTTP status HopKid answered with (before our own mapping), if it answered at all. */
+  public readonly upstreamStatus?: number;
+  public readonly upstreamContentType?: string;
+  public readonly upstreamEndpoint?: string;
+  public readonly upstreamCorrelationId?: string;
 
-  constructor(message: string, statusCode = 500, errorCode = 'ERR_HOPKID_REPORT', upstreamMessage?: string) {
+  constructor(
+    message: string,
+    statusCode = 500,
+    errorCode = 'ERR_HOPKID_REPORT',
+    upstreamMessage?: string,
+    diagnostics: {
+      upstreamStatus?: number;
+      upstreamContentType?: string;
+      upstreamEndpoint?: string;
+      upstreamCorrelationId?: string;
+    } = {}
+  ) {
     super(message);
     this.name = 'HopKidReportError';
     this.statusCode = statusCode;
     this.errorCode = errorCode;
     this.upstreamMessage = upstreamMessage;
+    this.upstreamStatus = diagnostics.upstreamStatus;
+    this.upstreamContentType = diagnostics.upstreamContentType;
+    this.upstreamEndpoint = diagnostics.upstreamEndpoint;
+    this.upstreamCorrelationId = diagnostics.upstreamCorrelationId;
   }
+
+  /**
+   * True only where a smaller/later request could plausibly succeed (timeouts and gateway
+   * timeouts). A plain upstream HTTP 500 is the server failing, not a payload-size problem.
+   */
+  get isPayloadSizeSuspect(): boolean {
+    return (
+      this.errorCode === 'ERR_TIMEOUT' ||
+      this.upstreamStatus === 504 ||
+      this.upstreamStatus === 413
+    );
+  }
+}
+
+const SENSITIVE_KEY_PATTERN =
+  /("?(?:x-api-key|api[-_]?key|authorization|token|password|secret|mobile|phone|email)"?\s*[:=]\s*)("[^"]*"|[^\s,;&}]+)/gi;
+
+/**
+ * Turns an upstream error body into a short, safe diagnostic string. JSON bodies are
+ * redacted and truncated; HTML error pages (IIS / ASP.NET) are reduced to their
+ * title/heading so the real reason ("ASP.NET Core app failed to start") is not lost.
+ */
+export function summarizeUpstreamBody(rawText: string, contentType: string, secrets: string[] = []): string | undefined {
+  if (!rawText || !rawText.trim()) return undefined;
+  let text = rawText;
+  const looksHtml = /html/i.test(contentType) || /^\s*<(!doctype|html)/i.test(text);
+  if (looksHtml) {
+    const title = text.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+    const heading = text.match(/<h[12][^>]*>([\s\S]*?)<\/h[12]>/i)?.[1];
+    text = [title, heading !== title ? heading : undefined].filter(Boolean).join(' | ') || text.replace(/<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ');
+  }
+  text = text.replace(/\s+/g, ' ').trim();
+  for (const secret of secrets) {
+    if (secret && secret.length >= 6) text = text.split(secret).join('[REDACTED]');
+  }
+  text = text.replace(SENSITIVE_KEY_PATTERN, '$1"[REDACTED]"');
+  return text.slice(0, 300) || undefined;
 }
 
 export interface HopKidEnvelope<T = any> {
@@ -171,33 +228,28 @@ export class HopKidApiClient {
       }
 
       if (!response.ok) {
-        let upstreamMessage: string | undefined;
-        let rawPreview = '';
+        const contentType = response.headers.get('content-type') || 'unknown';
+        const correlationId =
+          response.headers.get('x-correlation-id') ||
+          response.headers.get('x-request-id') ||
+          response.headers.get('request-id') ||
+          undefined;
+        let rawText = '';
         try {
-          const rawText = await response.text();
-          rawPreview = rawText.slice(0, 500);
-          const errorBody = JSON.parse(rawText) as Record<string, unknown>;
-          const candidate =
-            errorBody?.message ??
-            errorBody?.Message ??
-            errorBody?.error ??
-            errorBody?.title ??
-            errorBody?.detail;
-          if (typeof candidate === 'string' && candidate.trim()) {
-            upstreamMessage = candidate.trim().slice(0, 300);
-          }
+          rawText = await response.text();
         } catch {
-          if (rawPreview.trim()) {
-            upstreamMessage = rawPreview.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 200);
-          }
+          /* body unreadable; status + content type still reported */
         }
+        const upstreamMessage = summarizeUpstreamBody(rawText, contentType, [apiKey]);
         console.error('[HopKidApiClient] Upstream HTTP failure', {
           method,
           endpoint,
           status: response.status,
+          contentType,
+          correlationId,
           durationMs,
+          server: response.headers.get('server') || undefined,
           upstreamMessage,
-          rawPreview,
         });
         throw new HopKidReportError(
           upstreamMessage
@@ -205,7 +257,13 @@ export class HopKidApiClient {
             : `HopKid service returned HTTP ${response.status}.`,
           response.status >= 500 ? 502 : response.status,
           'ERR_UPSTREAM_HTTP',
-          upstreamMessage
+          upstreamMessage,
+          {
+            upstreamStatus: response.status,
+            upstreamContentType: contentType,
+            upstreamEndpoint: endpoint,
+            upstreamCorrelationId: correlationId,
+          }
         );
       }
 

@@ -19,12 +19,17 @@ function handleError(res: Response, error: any, defaultMsg = 'HopKid Report requ
       errorCode: error.errorCode,
       message: error.message,
       upstreamMessage: error.upstreamMessage,
+      upstreamStatus: error.upstreamStatus,
+      upstreamContentType: error.upstreamContentType,
+      upstreamEndpoint: error.upstreamEndpoint,
     });
     return res.status(error.statusCode).json({
       success: false,
       message: error.message,
       errorCode: error.errorCode,
       upstreamMessage: error.upstreamMessage,
+      upstreamStatus: error.upstreamStatus,
+      upstreamEndpoint: error.upstreamEndpoint,
     });
   }
 
