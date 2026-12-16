@@ -322,6 +322,19 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
   for (let i=0;i<doc.lines.length;i++) {
     const source: NormalizedLine = doc.lines[i], line = display[i] ?? displayLine(raws[i] ?? {},i);
     const unverifiedQuantity = quantityUnverified.has(i);
+    // The source system's own commission is authoritative: use the amount it sent for this line
+    // and do not recalculate it from HRM mappings or rates. Lines that carry no amount still
+    // fall through to the HRM subcategory calculation below.
+    const sentSource: any = normalizableItems[i] ?? {};
+    const sentAmount = amount(sentSource.commissionAmount ?? sentSource.productCommission);
+    if (sentAmount !== null && sentAmount >= 0) {
+      const pct = amount(sentSource.commission ?? sentSource.commissionRate ?? sentSource.commissionPercent);
+      const revenue = source.exTax ?? source.inclTax;
+      lines.push({ ...line,eligibleSaleAmount:revenue?revenue.toNumber():line.eligibleSaleAmount,saleAmount:revenue?revenue.toNumber():line.saleAmount,
+        commissionRate:pct,commissionType:'PERCENTAGE',commissionAmount:sentAmount,commissionSource:'SOURCE_PAYLOAD',
+        commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
+      continue;
+    }
     try {
       // A placeholder quantity cannot identify a projected line, so projection is skipped for it.
       const snapshots = unverifiedQuantity ? [] : projected.filter(l => l.externalLineId === source.id && l.productId === source.productId && l.variantId === source.variantId && l.quantity.equals(source.quantity) && (l.basis === 'NET_EX_TAX' ? source.exTax : source.inclTax)?.equals(l.eligibleRevenue));
