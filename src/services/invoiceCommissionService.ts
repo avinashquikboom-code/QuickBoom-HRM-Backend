@@ -348,6 +348,19 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
         basis:rate.basis,commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
     } catch(e:any) {
       // A missing quantity is invoice data to verify, not a missing subcategory rate.
+      // No HRM mapping or rate: use the commission the source system sent on the line, if any.
+      if (['SUBCATEGORY_MAPPING_REQUIRED','HISTORICAL_OR_CURRENT_RATE_MISSING','SUBCATEGORY_RATE_INACTIVE'].includes(e.message)) {
+        const src: any = normalizableItems[i] ?? {};
+        const sent = amount(src.commissionAmount ?? src.productCommission);
+        if (sent !== null && sent >= 0) {
+          const pct = amount(src.commission ?? src.commissionRate ?? src.commissionPercent);
+          const revenue = source.exTax ?? source.inclTax;
+          lines.push({ ...line,eligibleSaleAmount:revenue?revenue.toNumber():line.eligibleSaleAmount,saleAmount:revenue?revenue.toNumber():line.saleAmount,
+            commissionRate:pct,commissionType:'PERCENTAGE',commissionAmount:sent,commissionSource:'SOURCE_PAYLOAD',
+            commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
+          continue;
+        }
+      }
       const dataMissing = e.message === 'QUANTITY_INVALID';
       lines.push({ ...line,missingReason:e.message,
         ...(dataMissing ? { commissionState:'INVOICE_DATA_MISSING', configurationMessage:invoiceDataMessage(e.message) }
