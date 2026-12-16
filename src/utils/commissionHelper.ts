@@ -20,7 +20,7 @@ export function safeParseAmount(val: any): number {
  */
 export function parseIsOld(item: any): boolean {
   if (item === null || item === undefined) return false;
-  const val = item.IsOld ?? item.isOld ?? item.is_old ?? item.Is_Old ?? item.isOldItem;
+  const val = item.IsOld ?? item.isOld ?? item.is_old ?? item.Is_Old ?? item.isOldItem ?? item.isReturnProduct ?? item.IsReturnProduct;
   if (val === true || val === 1 || val === '1' || String(val).trim().toLowerCase() === 'true') {
     return true;
   }

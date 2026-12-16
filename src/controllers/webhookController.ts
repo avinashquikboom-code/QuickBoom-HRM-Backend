@@ -1281,7 +1281,7 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
     throw new Error('Invalid payload: missing salesExchange data');
   }
 
-  const exchangeNo = String(exchange.exchangeNo || exchange.number || `EX-${Date.now()}`);
+  const exchangeNo = String(exchange.exchangeNo || exchange.exchangeInvoiceNo || exchange.number || `EX-${Date.now()}`);
   const originalInvoiceNo = String(
     exchange.originalInvoiceNo ||
     exchange.originalInvoiceNumber ||
@@ -1302,7 +1302,7 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
     exchange.billId ||
     ''
   );
-  const newInvoiceNo = String(exchange.newInvoiceNo || exchange.newInvoiceNumber || exchange.invoiceNo || exchange.invoiceNumber || `INV-EX-${Date.now()}`);
+  const newInvoiceNo = String(exchange.newInvoiceNo || exchange.newInvoiceNumber || exchange.exchangeInvoiceNo || exchange.invoiceNo || exchange.invoiceNumber || `INV-EX-${Date.now()}`);
 
   let originalSale: any = null;
   if (originalInvoiceNo) {
