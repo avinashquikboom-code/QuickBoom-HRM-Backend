@@ -740,8 +740,57 @@ export const getMobileWebhookLogs = async (
       }
     } catch (_) { /* table may not exist */ }
 
+    // 3b. A sales exchange is stored as a return record (-RET) and a new-item record (-NEW). Show
+    // it as one row with the net amount and net commission, replacing any partial row for it.
+    const exchangeParts = new Map<string, any[]>();
+    for (const tx of empCommissionTransactions) {
+      if (String(tx.eventType || '').toUpperCase() !== 'SALES_EXCHANGE') continue;
+      const base = String(tx.billId || tx.invoiceNumber || '').replace(/-(RET|NEW)$/i, '');
+      if (!base) continue;
+      exchangeParts.set(base, [...(exchangeParts.get(base) ?? []), tx]);
+    }
+    for (const [base, parts] of exchangeParts) {
+      const numBase = getNumericInvoiceNumber({ invoiceNumber: base, billId: base, id: parts[0].id });
+      for (let i = results.length - 1; i >= 0; i--) {
+        const r = results[i];
+        if (String(r.eventType || '').toUpperCase().includes('EXCHANGE') &&
+            (r.invoiceNo === base || r.invoiceNumber === base || (numBase && r.billId === numBase))) results.splice(i, 1);
+      }
+      const net = (field: 'saleAmount' | 'commissionAmount') =>
+        Math.round(parts.reduce((n, t) => n + Number(t[field] || 0), 0) * 100) / 100;
+      const first = parts[0];
+      const merged = { ...first, saleAmount: net('saleAmount'), commissionAmount: net('commissionAmount') };
+      const recorded = recordedInvoiceCommission(merged as any);
+      results.push({
+        id: `tx-${first.id}`,
+        eventType: first.eventType || 'SALES_EXCHANGE',
+        status: parts.some(t => t.status === 'REJECTED') ? 'FAILED' : 'SUCCESS',
+        deliveryStatus: 'SUCCESS',
+        approvalStatus: first.status,
+        billId: numBase,
+        invoiceNo: base,
+        invoiceNumber: base,
+        amount: merged.saleAmount,
+        oldAmount: first.oldAmount !== null && first.oldAmount !== undefined ? Number(first.oldAmount) : null,
+        oldBillAmount: first.oldAmount !== null && first.oldAmount !== undefined ? Number(first.oldAmount) : null,
+        newAmount: first.newAmount !== null && first.newAmount !== undefined ? Number(first.newAmount) : null,
+        newBillAmount: first.newAmount !== null && first.newAmount !== undefined ? Number(first.newAmount) : null,
+        differenceAmount: merged.saleAmount,
+        ...recorded,
+        commissionAmount: merged.commissionAmount,
+        commissionEarned: merged.commissionAmount,
+        totalCommission: merged.commissionAmount,
+        commissionStatus: recorded.commissionState,
+        customerName: 'POS Customer',
+        errorMessage: null,
+        createdAt: parts.reduce((d, t) => (t.createdAt > d ? t.createdAt : d), first.createdAt),
+        externalEventId: base,
+      });
+    }
+
     // 4. Fallback: Any CommissionTransaction for this employee not yet captured in webhook activity
     for (const tx of empCommissionTransactions) {
+      if (String(tx.eventType || '').toUpperCase() === 'SALES_EXCHANGE') continue;
       const numInv = getNumericInvoiceNumber({ invoiceNumber: tx.invoiceNumber, billId: tx.billId, id: tx.id });
       const cleanInvoiceNo = (tx.invoiceNumber && !/^[0-9a-fA-F-]{36}$/.test(tx.invoiceNumber))
         ? tx.invoiceNumber
