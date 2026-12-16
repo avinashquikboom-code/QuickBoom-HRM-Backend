@@ -307,8 +307,25 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
         invoiceId: context.reference, invoiceDate: saleTime.occurredAt.toISOString(),
         storeId: context.storeId, lineItems: normalizableItems } } }, (settings?.netBasis && settings.netBasis !== 'UNVERIFIED') ? settings : { netField: settings?.netField ?? 'productNetAmount', netBasis: 'NET_EX_TAX', discounted: true });
   } catch (e: any) {
-    const lines = display.map(l => ({ ...l, missingReason: e.message, commissionState:'INVOICE_DATA_MISSING', configurationMessage: invoiceDataMessage(e.message) }));
-    return { ...summarizeInvoiceLines(lines),itemDataSource,approvalStatus:sale?.status??'PENDING',reconciliationMessage:invoiceDataMessage(e.message),invoiceDataReason:e.message };
+    // Validation of the whole invoice failed (for example a missing product ID or duplicate lines).
+    // The source's own commission for each line is still the authoritative amount, so keep it
+    // instead of recording 0. A line without a sent amount stays flagged as missing data.
+    const lines = display.map((l, i) => {
+      const src: any = calculationItems[i] ?? {};
+      const sent = amount(src.commissionAmount ?? src.productCommission);
+      if (sent !== null && sent >= 0) {
+        const revenue = amount(src.productNetAmount ?? src.netAmount ?? src.amount ?? l.saleAmount);
+        const ret = parseIsOld(src);
+        const pct = amount(src.commission ?? src.commissionRate);
+        return { ...l, eligibleSaleAmount: revenue, saleAmount: revenue, commissionRate: pct, commissionType: 'PERCENTAGE',
+          commissionAmount: ret ? -Math.abs(sent) : sent, commissionSource: 'SOURCE_PAYLOAD',
+          commissionState: 'CONFIGURED', missingReason: null, configurationMessage: null };
+      }
+      return { ...l, missingReason: e.message, commissionState:'INVOICE_DATA_MISSING', configurationMessage: invoiceDataMessage(e.message) };
+    });
+    const allSent = lines.every(l => l.commissionState === 'CONFIGURED');
+    return { ...summarizeInvoiceLines(lines),itemDataSource,approvalStatus:sale?.status??'PENDING',
+      ...(allSent ? {} : { reconciliationMessage:invoiceDataMessage(e.message),invoiceDataReason:e.message }) };
   }
   if (doc.cancelled || (documents.length===1 && documents[0].status==='CANCELLED')) {
     const cancelledLines=display.map(l=>({...l,eligibleSaleAmount:0,saleAmount:0,commissionAmount:0,commissionEarned:0,commissionState:'CANCELLED',missingReason:null,configurationMessage:null}));
