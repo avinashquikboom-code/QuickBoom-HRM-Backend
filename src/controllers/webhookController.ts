@@ -1281,7 +1281,7 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
     throw new Error('Invalid payload: missing salesExchange data');
   }
 
-  const exchangeNo = String(exchange.exchangeNo || exchange.number || `EX-${Date.now()}`);
+  const exchangeNo = String(exchange.exchangeNo || exchange.exchangeInvoiceNo || exchange.number || `EX-${Date.now()}`);
   const originalInvoiceNo = String(
     exchange.originalInvoiceNo ||
     exchange.originalInvoiceNumber ||
@@ -1302,7 +1302,7 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
     exchange.billId ||
     ''
   );
-  const newInvoiceNo = String(exchange.newInvoiceNo || exchange.newInvoiceNumber || exchange.invoiceNo || exchange.invoiceNumber || `INV-EX-${Date.now()}`);
+  const newInvoiceNo = String(exchange.newInvoiceNo || exchange.newInvoiceNumber || exchange.exchangeInvoiceNo || exchange.invoiceNo || exchange.invoiceNumber || `INV-EX-${Date.now()}`);
 
   let originalSale: any = null;
   if (originalInvoiceNo) {
@@ -1371,13 +1371,18 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
   for (let i = 0; i < lineItems.length; i++) {
     const lineItem = lineItems[i];
     try {
-      const employee = await resolveEmployeeForExchangeItem(lineItem, originalSale?.employeeId || null);
+      const isOld = parseIsOld(lineItem);
+      let employee = await resolveEmployeeForExchangeItem(lineItem, originalSale?.employeeId || null);
+      // A returned item's commission is reversed from the salesperson of the original sale;
+      // a new item's commission goes in full to the salesperson who sold it in this exchange.
+      if (isOld && originalSale?.employeeId && (!employee || employee.id !== originalSale.employeeId)) {
+        const origEmp = await prisma.employee.findUnique({ where: { id: Number(originalSale.employeeId) } }).catch(() => null);
+        if (origEmp) employee = origEmp;
+      }
       if (!employee) continue;
 
-      if (!primaryNewEmployeeId) primaryNewEmployeeId = employee.id;
+      if (!isOld && !primaryNewEmployeeId) primaryNewEmployeeId = employee.id;
       affectedEmployeeIds.add(employee.id);
-
-      const isOld = parseIsOld(lineItem);
       const rawAmount = Number(lineItem.productNetAmount || lineItem.netAmount || lineItem.amount || lineItem.Total || lineItem.price || 0);
       if (isNaN(rawAmount) || rawAmount <= 0) continue;
 
@@ -1459,16 +1464,20 @@ export async function processSalesExchangeCreated(payload: any, eventId?: string
 
   // Resolve true Previous Bill Amount and New Bill Amount
   const origAmountVal =
-    Number(exchange.originalAmount || exchange.oldAmount || exchange.returnAmount || 0) > 0
-      ? Number(exchange.originalAmount || exchange.oldAmount || exchange.returnAmount)
+    Number(exchange.originalAmount || exchange.oldAmount || exchange.returnAmount || exchange.totalReturn || 0) > 0
+      ? Number(exchange.originalAmount || exchange.oldAmount || exchange.returnAmount || exchange.totalReturn)
       : (totalOldSales > 0 ? totalOldSales : Number(originalSale?.netAmount || 0));
 
   const newAmountVal =
-    Number(exchange.newAmount || exchange.newSaleAmount || exchange.totalAmount || 0) > 0
-      ? Number(exchange.newAmount || exchange.newSaleAmount || exchange.totalAmount)
+    Number(exchange.newAmount || exchange.newSaleAmount || exchange.totalAmount || exchange.totalNewSales || 0) > 0
+      ? Number(exchange.newAmount || exchange.newSaleAmount || exchange.totalAmount || exchange.totalNewSales)
       : (totalNewSales > 0 ? totalNewSales : Number(exchange.amount || 0));
 
-  const diffAmountVal = Math.round((origAmountVal - newAmountVal) * 100) / 100; // OLD - NEW
+  // The webhook's netAmount (new - returned) is authoritative; do not recompute it.
+  const webhookNet = exchange.netAmount !== null && exchange.netAmount !== undefined && exchange.netAmount !== '' ? Number(exchange.netAmount) : NaN;
+  const diffAmountVal = Number.isFinite(webhookNet)
+    ? Math.round(-webhookNet * 100) / 100
+    : Math.round((origAmountVal - newAmountVal) * 100) / 100; // OLD - NEW
   const diffCommVal = Math.round((totalOldCommission - totalNewCommission) * 100) / 100; // OLD - NEW
 
   // Update/create aggregated CommissionTransactions per (Employee + isOld)
