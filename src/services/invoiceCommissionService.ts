@@ -336,7 +336,13 @@ export async function calculateInvoiceCommission(tx: Tx, sale: CommissionTransac
       const revenue=rate.basis==='NET_EX_TAX'?source.exTax:source.inclTax;
       if (revenue===undefined) { Object.assign(line,{eligibleSaleAmount:null,saleAmount:null}); throw new Error('DISCOUNTED_NET_AMOUNT_BASIS_UNVERIFIED'); }
       // Only a per-unit fixed rate needs the quantity to be priced.
-      if (unverifiedQuantity && rate.type !== 'PERCENTAGE' && rate.fixedBasis === 'UNIT') throw new Error('QUANTITY_INVALID');
+      // No usable quantity means a per-unit fixed rate earns 0 commission, not an error.
+      if (unverifiedQuantity && rate.type !== 'PERCENTAGE' && rate.fixedBasis === 'UNIT') {
+        lines.push({ ...line,eligibleSaleAmount:revenue.toNumber(),saleAmount:revenue.toNumber(),commissionRate:rate.rate.toNumber(),
+          commissionAmount:0,commissionType:rate.type,fixedBasis:rate.fixedBasis,rateId:rate.id,
+          basis:rate.basis,commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
+        continue;
+      }
       lines.push({ ...line,eligibleSaleAmount:revenue.toNumber(),saleAmount:revenue.toNumber(),commissionRate:rate.rate.toNumber(),
         commissionAmount:revenue.isZero()?0:earning(revenue,source.quantity,rate).toNumber(),commissionType:rate.type,fixedBasis:rate.fixedBasis,rateId:rate.id,
         basis:rate.basis,commissionState:'CONFIGURED',missingReason:null,configurationMessage:null });
