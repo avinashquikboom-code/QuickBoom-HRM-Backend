@@ -5,6 +5,7 @@ import { hasUnresolvedInvoiceItems } from '../../services/invoiceCommissionCompl
 import { Response } from 'express';
 import { AuthenticatedRequest } from '../../middlewares/authMiddleware';
 import { prisma } from '../../utils/db';
+import { ordinaryCommissionFilter } from '../../services/rkdPayrollService';
 import { getCommissionStats, extractWebhookMeta, safeParseAmount, getTransactionNetContribution, getNumericInvoiceNumber, parseIstStartOfDay, parseIstEndOfDay } from '../../utils/commissionHelper';
 import { getEffectiveUserPermissions } from '../../utils/permissionHelper';
 import { CommissionService } from '../../services/commissionService';
@@ -127,7 +128,7 @@ export const getMobileCommissionTransactions = async (
     }
 
     const { status, startDate, endDate, limit = 50, offset = 0 } = req.query;
-    const whereClause: any = { employeeId: employee.id };
+    const whereClause: any = { ...ordinaryCommissionFilter, employeeId: employee.id };
     if (status) whereClause.status = status;
     if (startDate || endDate) {
       whereClause.createdAt = {};
@@ -276,6 +277,7 @@ export const getMobileCommissionDaily = async (
 
     const transactions = await prisma.commissionTransaction.findMany({
       where: {
+        ...ordinaryCommissionFilter,
         employeeId: employee.id,
         createdAt: {
           gte: dayStart,
@@ -419,6 +421,8 @@ export const getMobileCommissionSettlements = async (
 };
 
 // Get webhook logs scoped to the logged-in employee
+const isHeldBill = (...ids: unknown[]) => ids.some(v => /^(?:hwm-)?hold-/i.test(String(v ?? '').trim()));
+
 export const getMobileWebhookLogs = async (
   req: AuthenticatedRequest,
   res: Response
@@ -497,6 +501,7 @@ export const getMobileWebhookLogs = async (
 
       for (const log of wLogs) {
         const meta = extractWebhookMeta(log.payload);
+        if (isHeldBill(log.billId || meta.billId, meta.invoiceNumber)) continue;
         const isCreditNote = String(log.eventType || '').toUpperCase().includes('CREDIT_NOTE') || String(log.billId || '').startsWith('CN-');
         const matchedCnLine = empCreditNoteLines.find(c => c.creditNote.creditNoteNo === log.billId);
         const numInv = getNumericInvoiceNumber({ invoiceNumber: meta.invoiceNumber, billId: log.billId || meta.billId, id: log.id });
@@ -635,6 +640,7 @@ export const getMobileWebhookLogs = async (
 
       for (const log of hLogs) {
         const meta = extractWebhookMeta(log.rawPayload);
+        if (isHeldBill(log.billId || meta.billId, meta.invoiceNumber)) continue;
         const identifier = String(meta.employeeIdentifier || '').toLowerCase();
 
         const isMatch =
@@ -865,6 +871,7 @@ export const getMobileCommissionSummary = async (
     // Calculate actual status-based pending and paid commission sums
     const allTransactions = await projectInvoiceCommissionsForRead(await prisma.commissionTransaction.findMany({
       where: {
+        ...ordinaryCommissionFilter,
         employeeId: employee.id,
         status: { in: ['PENDING', 'APPROVED', 'PAID'] }
       }
@@ -1051,6 +1058,7 @@ export const getMobileCommissionBills = async (
     }
 
     const where: any = {
+      ...ordinaryCommissionFilter,
       employeeId: employee.id,
       createdAt: {
         gte: fromDate,
