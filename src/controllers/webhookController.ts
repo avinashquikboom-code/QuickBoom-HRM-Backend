@@ -506,6 +506,14 @@ async function processInvoiceInternal(rawSalesData: any, targetEventType: string
     }
   }
 
+  // A held (parked) bill is not a sale yet. It is paid and counted only once it arrives as a real
+  // invoice, so it must not create a commission record.
+  const heldStatus = String(invoice.status ?? effectiveData?.status ?? effectiveData?.data?.invoice?.status ?? '').trim().toUpperCase();
+  if (heldStatus === 'HOLD' || heldStatus === 'ON_HOLD' || heldStatus === 'ONHOLD') {
+    console.log(`[WEBHOOK_INVOICE] Skipping held bill ${meta.invoiceNumber || meta.billId || ''}: not a sale until it becomes an invoice`);
+    return;
+  }
+
   const isUuidStr = (s?: any) => /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/i.test(String(s || ''));
   const primaryBillId =
     meta.billId ||
