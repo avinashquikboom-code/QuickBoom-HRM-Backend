@@ -69,6 +69,9 @@ export const ordinaryCommissionFilter: Prisma.CommissionTransactionWhereInput = 
   AND: [
     { OR: [{ eventType: null }, { eventType: { not: 'RKD_REQUEST' } }] },
     { OR: [{ billId: null }, { billId: { not: { startsWith: 'RKD-' } } }] },
+    // Held (parked) bills are not sales until they arrive as a real invoice.
+    { OR: [{ billId: null }, { billId: { not: { startsWith: 'HOLD-' } } }] },
+    { OR: [{ invoiceNumber: null }, { invoiceNumber: { not: { startsWith: 'HWM-HOLD-' } } }] },
   ],
 };
 
