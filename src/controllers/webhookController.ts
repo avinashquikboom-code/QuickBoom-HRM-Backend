@@ -638,7 +638,9 @@ async function processInvoiceInternal(rawSalesData: any, targetEventType: string
       console.log(`IsOld: ${commissionData.products.some(p => p.isOld) ? 1 : 0}`);
       console.log(`Event Type: ${targetEventType}`);
 
-      if (existingTx && ['APPROVED','PAID'].includes(existingTx.status) && !isCancelledOrReturned) {
+      // An approved bill follows the POS's updated amount (wallet gets the difference below).
+      // Paid rows, and updates whose commission can't be fully calculated, stay review-only.
+      if (existingTx && !isCancelledOrReturned && (existingTx.status === 'PAID' || (existingTx.status === 'APPROVED' && incompleteCommission))) {
         if (Math.abs(existingTx.commissionAmount-commAmt)>0.005 || Math.abs(existingTx.saleAmount-saleAmount)>0.005) {
           const reason=`Approved invoice change requires accounting adjustment review (event ${resolvedEventId??targetEventType})`;
           if(!await tx.commissionHistory.findFirst({where:{transactionId:existingTx.id,action:'REVIEW_REQUIRED',reason}})) await tx.commissionHistory.create({data:{transactionId:existingTx.id,employeeId:existingTx.employeeId,action:'REVIEW_REQUIRED',previousStatus:existingTx.status,newStatus:existingTx.status,previousAmount:existingTx.commissionAmount,newAmount:existingTx.commissionAmount,reason}});
