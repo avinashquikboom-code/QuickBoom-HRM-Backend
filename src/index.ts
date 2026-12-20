@@ -213,6 +213,10 @@ app.use('/api/hr/surveys', adminSurveyRoutes);
 app.use('/api/mobile/overtime', mobileOvertimeRoutes);
 app.use('/api/v1/mobile/overtime', mobileOvertimeRoutes);
 app.use('/api/employee/overtime', mobileOvertimeRoutes);
+// Mount centralized Hopkid E-commerce & Storefront module
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const { createEcomRouter } = require('./ecom/mountEcom');
+app.use('/api/v1', createEcomRouter());
 app.use('/api/admin', adminRoutes);
 app.use('/api/v1/admin', adminRoutes);
 app.use('/api/super-admin', superAdminRoutes);
