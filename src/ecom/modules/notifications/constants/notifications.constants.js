@@ -1,9 +1,0 @@
-module.exports = {
-  MODULE_NAME: 'notifications',
-  TYPES: {
-    GENERAL: 'GENERAL',
-    ORDER_UPDATE: 'ORDER_UPDATE',
-    DELIVERY_ASSIGNED: 'DELIVERY_ASSIGNED',
-    DELIVERY_UPDATE: 'DELIVERY_UPDATE',
-  },
-};
